@@ -118,8 +118,14 @@ For each track, six landmarks per eye give the eye aspect ratio (EAR), a
 measure of eyelid opening relative to eye width. The detector estimates a
 rolling open-eye baseline, freezes it during closure and waits for recovery
 before emitting a single event. It checks duration, depth, head movement
-relative to face size, and measurement quality. Missing observations cannot
-complete a blink across a long gap.
+relative to face size, and measurement quality. Eye regions narrower than
+48 pixels across both eyes are too small for the standard measurement.
+
+At 15 or more samples per second, the standard detector checks each closure
+against nearby open eyes. This catches changes in the person's baseline and
+can recover a brief dip after a squint. A recovered blink requires adjacent
+low samples, a visible reopening and an uninterrupted view within one shot.
+This pass is disabled when using the optional eye classifier.
 
 Rates use the time with usable eye measurements. Coverage divides that time
 by the entire clip length. **High confidence only** uses a stricter quality
@@ -127,13 +133,13 @@ gate and requires at least three usable seconds per person. If the optional
 local CNN and PyTorch are present, this mode also uses the CNN to corroborate
 closures. Its weights are not distributed with the app.
 
-On nine development videos the local detector matched **394 of 469** reference
-events with **42 false detections** at ±0.5 s. The previous checkout matched
-331 with 210 false detections on the same inputs. The app's mean absolute
-rate error was **1.29 blinks per minute** across those nine videos. On 20
-short, edited clips the error rose to **14.40** across the 31 of 41 annotated
-face tracks we could match. Check coverage and review short tracks before
-using their rates. These results exclude manual edits and model advice.
+On nine development videos the standard detector matched **434 of 469**
+reference events with **30 extra detections** at ±0.5 s. The mean absolute
+rate error was **0.53 blinks per minute**, down from 1.29 at `d823f51`.
+On 20 short, edited clips the error rose to **13.74** across 27 of 41
+annotated face tracks with a comparable rate. Check coverage and review
+short tracks before using their rates. These results exclude manual edits
+and Astra advice.
 See [benchmark details and reproduction](docs/benchmarks.md).
 
 ## Changes from 0.2.x

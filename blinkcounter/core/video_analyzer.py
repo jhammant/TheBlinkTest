@@ -20,10 +20,14 @@ from blinkcounter.core.blink_detector import (
     is_face_frontal,
 )
 from blinkcounter.core.eye_classifier import EyeStateClassifier
+from blinkcounter.core.local_blinks import refine_blinks
 from blinkcounter.core.models import AnalysisResult, EyeSample, Person
 
 Progress = Callable[[float, str], None]
 Cancelled = Callable[[], bool]
+
+# A one-pixel change becomes a large fraction of the lid opening at small scales.
+MIN_EYE_BOX_WIDTH = 48
 
 
 def eye_box(eyes: np.ndarray, width: int, height: int) -> tuple[int, int, int, int]:
@@ -118,6 +122,8 @@ class VideoAnalyzer:
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
             tracker = FaceTracker(detect_interval=10)
             machines: dict[str, BlinkStateMachine] = {}
+            tracks: dict[str, Person] = {}
+            cuts: set[int] = set()
             cnn = EyeStateClassifier() if self._use_cnn else None
             processed = frame_number = 0
             while True:
@@ -134,9 +140,11 @@ class VideoAnalyzer:
                 faces = tracker.process_frame(frame, index / fps)
                 if tracker.scene_changed:
                     machines.clear()
+                    cuts.add(index)
                 for person, eyes, landmarks in faces:
                     if person.id not in machines:
                         machines[person.id] = BlinkStateMachine(person.id)
+                        tracks[person.id] = person
                     self._measure(
                         frame,
                         index,
@@ -158,6 +166,14 @@ class VideoAnalyzer:
 
         if not processed:
             raise ValueError("No video frames could be decoded. Try another file or codec.")
+
+        # Work on the original streams before the tracker merges fragments.
+        # Never restore a blink that the optional classifier vetoed.
+        if not self._use_cnn:
+            for person in tracks.values():
+                if cancelled and cancelled():
+                    raise CancelledError()
+                refine_blinks(person, fps, self._step, cuts)
 
         persons = []
         for person in tracker.get_persons():
@@ -212,7 +228,7 @@ class VideoAnalyzer:
             quality >= threshold
             and is_face_frontal(pose)
             and check_ear_symmetry(a, b)
-            and box[0] < box[2]
+            and box[2] - box[0] >= MIN_EYE_BOX_WIDTH
             and box[1] < box[3]
         )
         person.samples.append(EyeSample(index, ear, usable, box))

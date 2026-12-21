@@ -99,6 +99,8 @@ def is_face_frontal(
 
 
 QUALITY_THRESHOLD = 0.2  # Below this, skip the frame for blink detection
+CLOSE_RATIO = 0.75
+REOPEN_RATIO = 0.82
 
 
 def calculate_detection_quality(
@@ -211,8 +213,8 @@ class BlinkStateMachine:
         if not self._history and self.state == EyeState.OPEN:
             self._baseline = ear
 
-        close_at = self._baseline * 0.75
-        open_at = self._baseline * 0.82
+        close_at = self._baseline * CLOSE_RATIO
+        open_at = self._baseline * REOPEN_RATIO
         if self.state == EyeState.OPEN:
             if self._ready and ear < close_at:
                 self.state = EyeState.CLOSING

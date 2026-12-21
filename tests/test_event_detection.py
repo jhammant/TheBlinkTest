@@ -177,6 +177,50 @@ def test_strict_gate_applies_to_events_as_well_as_rate(clip, tracked, monkeypatc
     assert normal.measured_seconds - strict.measured_seconds == pytest.approx(5 / 30)
 
 
+def test_context_pass_stays_inside_the_scene_and_respects_classifier(clip, tracked, monkeypatch):
+    class OpenEyes:
+        is_available = True
+
+        @staticmethod
+        def predict(crop):
+            return 0.05
+
+    cut = None
+
+    def process(self, frame, timestamp):
+        index = round(timestamp * 30)
+        self.scene_changed = index == cut
+        ear = 0.18 if index < 60 or 85 <= index < 89 else 0.32
+        points = landmarks(ear)
+        return [(self.person, points[36:48].reshape(2, 6, 2), points)]
+
+    monkeypatch.setattr(Tracker, "process_frame", process)
+    monkeypatch.setattr("blinkcounter.core.video_analyzer.EyeStateClassifier", OpenEyes)
+
+    normal = VideoAnalyzer().analyze(clip).persons[0]
+    with_cnn = VideoAnalyzer(use_cnn=True).analyze(clip).persons[0]
+    cut = 87
+    edited = VideoAnalyzer().analyze(clip).persons[0]
+
+    assert normal.blink_count == 1
+    assert normal.blink_events[0].timestamp == pytest.approx(85 / 30)
+    assert with_cnn.blink_count == edited.blink_count == 0
+
+
+def test_tiny_eyes_are_visible_but_do_not_supply_a_rate(clip, tracked, monkeypatch):
+    def distant(self, frame, timestamp):
+        points = landmarks(0.12 if 1 < timestamp < 1.2 else 0.30) * 0.5
+        return [(self.person, points[36:48].reshape(2, 6, 2), points)]
+
+    monkeypatch.setattr(Tracker, "process_frame", distant)
+
+    (person,) = VideoAnalyzer().analyze(clip).persons
+
+    assert person.total_visible_duration == pytest.approx(121 / 30)
+    assert person.measured_seconds == 0
+    assert person.blink_count == 0
+
+
 def test_hide_only_short_empty_fragments_when_longer_track_exists(clip, tracked, monkeypatch):
     from blinkcounter.core.models import BlinkEvent, EyeSample
 

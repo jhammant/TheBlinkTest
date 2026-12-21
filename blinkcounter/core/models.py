@@ -60,6 +60,11 @@ class BlinkEvent:
         return self.peak_timestamp if self.peak_timestamp is not None else self.timestamp
 
     @property
+    def end(self) -> float:
+        """Last known event time, including manual observations with only a peak."""
+        return self.end_timestamp if self.end_timestamp is not None else self.peak
+
+    @property
     def duration_ms(self) -> int | None:
         if self.end_timestamp is None:
             return None
