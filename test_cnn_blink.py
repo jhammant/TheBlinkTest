@@ -639,7 +639,7 @@ def process_video():
             continue
         print(f"\n  {p.person_id}:")
         print(f"    Visible: {dur:.1f}s (first: {p.first_seen:.1f}s, last: {p.last_seen:.1f}s)")
-        print(f"    Calibrated thresholds:")
+        print("    Calibrated thresholds:")
         print(f"      M1 gradient < {p.m1_gradient_threshold:.1f}, variance < {p.m1_variance_threshold:.0f}")
         print(f"      M2 EAR < {p.m2_ear_threshold:.3f}, openness < {p.m2_openness_threshold:.3f}")
         print(f"    Method 1 (Gradient):     {p.m1_blink_count:>3} blinks, "

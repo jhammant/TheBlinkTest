@@ -1,561 +1,473 @@
-"""Main application window for BlinkCounter."""
+"""Local source queue, background analysis and the review window."""
 
 from __future__ import annotations
 
-import os
+from concurrent.futures import CancelledError
 from pathlib import Path
 
-from PyQt6.QtCore import QMimeData, Qt, QThread, pyqtSignal
-from PyQt6.QtGui import QDragEnterEvent, QDropEvent
+from PyQt6.QtCore import QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
+    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
-    QInputDialog,
-    QLabel,
+    QLineEdit,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QProgressBar,
-    QPushButton,
     QSizePolicy,
-    QTabWidget,
-    QToolButton,
+    QStackedWidget,
     QVBoxLayout,
     QWidget,
-    QLineEdit,
 )
 
+from blinkcounter.core.models import VideoSource
+from blinkcounter.gui.demo import DemoPanel, demo_result
+from blinkcounter.gui.theme import BLUE, MUTED, button, icon, label, rule
 from blinkcounter.sample_videos import SAMPLE_VIDEOS
 
-VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm")
+VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v")
 
 
 class AnalysisWorker(QThread):
-    """Worker thread for running video analysis without blocking the GUI."""
+    """Run downloads, decoding and matching off the GUI thread."""
 
-    progress = pyqtSignal(float, str)  # progress 0-1, status message
-    finished = pyqtSignal(object)  # AnalysisResult or BatchResult
-    error = pyqtSignal(str)
+    progress = pyqtSignal(float, str)
 
-    def __init__(
-        self,
-        video_path: str | None = None,
-        video_paths: list[str] | None = None,
-        parent: QThread | None = None,
-    ) -> None:
+    def __init__(self, sources: list[str], strict: bool, parent: QWidget) -> None:
         super().__init__(parent)
-        self.video_path = video_path
-        self.video_paths = video_paths
+        self.sources = sources
+        self.strict = strict
+        self.result = None
+        self.error = ""
 
     def run(self) -> None:
         try:
-            if self.video_paths:
-                self._run_batch()
-            elif self.video_path:
-                self._run_single()
-            else:
-                self.error.emit("No video path provided.")
-        except Exception as e:
-            self.error.emit(str(e))
-
-    def _run_single(self) -> None:
-        self.progress.emit(0.0, "Starting analysis...")
-        try:
-            from blinkcounter.core.video_analyzer import VideoAnalyzer
-        except ImportError as e:
-            self.error.emit(f"VideoAnalyzer not available: {e}")
-            return
-
-        analyzer = VideoAnalyzer()
-
-        def on_progress(value: float, msg: str = "") -> None:
-            self.progress.emit(value, msg)
-
-        result = analyzer.analyze(self.video_path, progress_callback=on_progress)
-        self.progress.emit(1.0, "Complete")
-        self.finished.emit(result)
-
-    def _run_batch(self) -> None:
-        self.progress.emit(0.0, "Starting batch analysis...")
-        try:
             from blinkcounter.core.batch_analyzer import BatchAnalyzer
-        except ImportError as e:
-            self.error.emit(f"BatchAnalyzer not available: {e}")
-            return
 
-        analyzer = BatchAnalyzer()
-
-        def on_progress(value: float, msg: str = "") -> None:
-            self.progress.emit(value, msg)
-
-        result = analyzer.analyze(self.video_paths, progress_callback=on_progress)
-        self.progress.emit(1.0, "Complete")
-        self.finished.emit(result)
-
-
-def _resolve_video_input(path_or_url: str) -> str:
-    """If the input looks like a YouTube URL, download it first. Otherwise return as-is."""
-    path_or_url = path_or_url.strip()
-    if any(domain in path_or_url for domain in ("youtube.com", "youtu.be", "youtube.co")):
-        try:
-            from blinkcounter.services.youtube import download_video
-
-            return download_video(path_or_url)
-        except ImportError:
-            raise RuntimeError(
-                "YouTube download service is not available. "
-                "Please install the required dependencies."
+            batch = BatchAnalyzer(high_confidence=self.strict).analyze(
+                self.sources,
+                self.progress.emit,
+                cancelled=self.isInterruptionRequested,
             )
-        except Exception as e:
-            raise RuntimeError(f"Failed to download YouTube video: {e}")
-    return path_or_url
+            if not self.isInterruptionRequested():
+                self.result = batch if len(self.sources) > 1 else batch.video_results[0]
+        except CancelledError:
+            pass
+        except (Exception, SystemExit) as exc:
+            if not self.isInterruptionRequested():
+                self.error = (
+                    str(exc)
+                    or "Check that the video is readable and the dependencies are installed."
+                )
 
 
-class DropZone(QFrame):
-    """A drag-and-drop zone that accepts video files."""
-
-    file_dropped = pyqtSignal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.setAcceptDrops(True)
-        self.setMinimumHeight(120)
-        self.setStyleSheet(
-            "DropZone {"
-            "  border: 2px dashed #aaaaaa;"
-            "  border-radius: 8px;"
-            "  background-color: #fafafa;"
-            "}"
-            "DropZone:hover {"
-            "  border-color: #0078d7;"
-            "  background-color: #f0f7ff;"
-            "}"
-        )
-
-        layout = QVBoxLayout(self)
-        label = QLabel("Drag & drop a video file here")
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        label.setStyleSheet("color: #888888; font-size: 14px; border: none;")
-        layout.addWidget(label)
-
-        sublabel = QLabel("Supported: .mp4, .avi, .mkv, .mov, .webm")
-        sublabel.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        sublabel.setStyleSheet("color: #bbbbbb; font-size: 11px; border: none;")
-        layout.addWidget(sublabel)
-
-    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # type: ignore[override]
-        if event.mimeData() and event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                if url.isLocalFile():
-                    path = url.toLocalFile()
-                    if any(path.lower().endswith(ext) for ext in VIDEO_EXTENSIONS):
-                        event.acceptProposedAction()
-                        return
-        event.ignore()
-
-    def dropEvent(self, event: QDropEvent) -> None:  # type: ignore[override]
-        if event.mimeData() and event.mimeData().hasUrls():
-            for url in event.mimeData().urls():
-                if url.isLocalFile():
-                    path = url.toLocalFile()
-                    if any(path.lower().endswith(ext) for ext in VIDEO_EXTENSIONS):
-                        self.file_dropped.emit(path)
-                        event.acceptProposedAction()
-                        return
-        event.ignore()
-
-
-class CollapsibleSection(QWidget):
-    """A collapsible section with a toggle button and content area."""
-
-    def __init__(self, title: str, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self._is_expanded = False
-
-        main_layout = QVBoxLayout(self)
-        main_layout.setContentsMargins(0, 0, 0, 0)
-        main_layout.setSpacing(0)
-
-        self.toggle_btn = QToolButton()
-        self.toggle_btn.setText(f"  {title}")
-        self.toggle_btn.setArrowType(Qt.ArrowType.RightArrow)
-        self.toggle_btn.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
-        self.toggle_btn.setStyleSheet(
-            "QToolButton { border: none; font-weight: bold; font-size: 13px; padding: 4px; }"
-            "QToolButton:hover { color: #0078d7; }"
-        )
-        self.toggle_btn.clicked.connect(self._toggle)
-        main_layout.addWidget(self.toggle_btn)
-
-        self.content_area = QWidget()
-        self.content_area.setVisible(False)
-        self.content_layout = QVBoxLayout(self.content_area)
-        self.content_layout.setContentsMargins(16, 4, 0, 4)
-        main_layout.addWidget(self.content_area)
-
-    def _toggle(self) -> None:
-        self._is_expanded = not self._is_expanded
-        self.content_area.setVisible(self._is_expanded)
-        arrow = Qt.ArrowType.DownArrow if self._is_expanded else Qt.ArrowType.RightArrow
-        self.toggle_btn.setArrowType(arrow)
-
-    def add_widget(self, widget: QWidget) -> None:
-        self.content_layout.addWidget(widget)
-
-
-class MainWindow(QMainWindow):
-    """Main application window for BlinkCounter."""
+class Sources(QWidget):
+    analyze = pyqtSignal(list, bool)
+    demo = pyqtSignal()
+    cancel = pyqtSignal()
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("BlinkCounter - Blink Rate Analyzer")
-        self.setMinimumSize(900, 700)
+        self.paths: list[str] = []
+        self.setAcceptDrops(True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(30, 20, 30, 24)
+        area = QWidget()
+        area.setMaximumWidth(970)
+        area.setMaximumHeight(610)
+        area.setMinimumHeight(500)
+        area.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
+        split = QHBoxLayout(area)
+        split.setContentsMargins(0, 0, 0, 0)
+        split.setSpacing(18)
+        outer.addStretch(1)
+        centered = QHBoxLayout()
+        centered.addStretch(1)
+        centered.addWidget(area, 100)
+        centered.addStretch(1)
+        outer.addLayout(centered, 12)
+        outer.addStretch(1)
 
-        self._worker: AnalysisWorker | None = None
+        form = QFrame()
+        form.setObjectName("panel")
+        split.addWidget(form, 6)
+        layout = QVBoxLayout(form)
+        layout.setContentsMargins(32, 26, 32, 28)
+        layout.setSpacing(11)
+        self.heading = label("Analyze a video", "title")
+        layout.addWidget(self.heading)
+        self.intro = label("Count blinks, then check each one frame by frame.", "copy", wrap=True)
+        layout.addWidget(self.intro)
+        layout.addSpacing(4)
 
-        central = QWidget()
-        self.setCentralWidget(central)
-        self._main_layout = QVBoxLayout(central)
-
-        # Stacked views: input vs results
-        self._input_widget = QWidget()
-        self._results_container = QWidget()
-        self._results_layout = QVBoxLayout(self._results_container)
-        self._results_layout.setContentsMargins(0, 0, 0, 0)
-        self._results_container.setVisible(False)
-
-        self._setup_input_ui()
-        self._setup_results_back_button()
-
-        self._main_layout.addWidget(self._input_widget)
-        self._main_layout.addWidget(self._results_container)
-
-    def _setup_input_ui(self) -> None:
-        layout = QVBoxLayout(self._input_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
-
-        self._tabs = QTabWidget()
-        layout.addWidget(self._tabs)
-
-        # --- Single Video Tab ---
-        single_tab = QWidget()
-        single_layout = QVBoxLayout(single_tab)
-        single_layout.setSpacing(12)
-        single_layout.setContentsMargins(16, 16, 16, 16)
-
-        # Drop zone
-        self._drop_zone = DropZone()
-        self._drop_zone.file_dropped.connect(self._on_file_selected)
-        single_layout.addWidget(self._drop_zone)
-
-        # Select file button
-        select_btn = QPushButton("Select File...")
-        select_btn.setFixedWidth(140)
-        select_btn.setStyleSheet(
-            "QPushButton { background-color: #0078d7; color: white; border-radius: 4px;"
-            "padding: 8px 16px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #005fa3; }"
+        self.input_area = QWidget()
+        controls = QVBoxLayout(self.input_area)
+        controls.setContentsMargins(0, 0, 0, 0)
+        controls.setSpacing(12)
+        self.drop = QFrame()
+        self.drop.setObjectName("drop")
+        box = QVBoxLayout(self.drop)
+        box.setContentsMargins(12, 14, 12, 14)
+        box.setSpacing(5)
+        box.addStretch()
+        symbol = label("")
+        symbol.setPixmap(icon("video", BLUE, 34).pixmap(34, 34))
+        box.addWidget(symbol, alignment=Qt.AlignmentFlag.AlignHCenter)
+        box.addWidget(label("Drop videos here", "heading"), alignment=Qt.AlignmentFlag.AlignHCenter)
+        box.addWidget(
+            label("MP4, MOV, AVI, MKV, M4V or WebM", "caption"),
+            alignment=Qt.AlignmentFlag.AlignHCenter,
         )
-        select_btn.clicked.connect(self._browse_file)
-        single_layout.addWidget(select_btn, alignment=Qt.AlignmentFlag.AlignLeft)
+        box.addSpacing(6)
+        choose = button("Choose videos", "primary", "folder")
+        choose.clicked.connect(self.browse)
+        box.addWidget(choose, alignment=Qt.AlignmentFlag.AlignHCenter)
+        box.addStretch()
+        controls.addWidget(self.drop, 1)
 
-        # YouTube URL row
-        url_row = QWidget()
-        url_layout = QHBoxLayout(url_row)
-        url_layout.setContentsMargins(0, 0, 0, 0)
-
-        url_label = QLabel("YouTube URL:")
-        url_label.setStyleSheet("font-weight: bold;")
-        url_layout.addWidget(url_label)
-
-        self._url_input = QLineEdit()
-        self._url_input.setPlaceholderText("https://www.youtube.com/watch?v=...")
-        self._url_input.returnPressed.connect(self._on_analyze_url)
-        url_layout.addWidget(self._url_input)
-
-        analyze_url_btn = QPushButton("Analyze URL")
-        analyze_url_btn.setStyleSheet(
-            "QPushButton { background-color: #28a745; color: white; border-radius: 4px;"
-            "padding: 8px 16px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #1e7e34; }"
+        self.queue = QWidget()
+        queued = QVBoxLayout(self.queue)
+        queued.setContentsMargins(0, 0, 0, 0)
+        queued.setSpacing(5)
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.list.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        self.list.setAccessibleName("Video queue")
+        queued.addWidget(self.list, 1)
+        actions = QHBoxLayout()
+        more = button("Add videos", "ghost", "plus", BLUE)
+        more.clicked.connect(self.browse)
+        actions.addWidget(more)
+        actions.addStretch()
+        remove = button("Remove", "ghost", "close")
+        remove.clicked.connect(self.remove_selected)
+        self.list.itemSelectionChanged.connect(
+            lambda: remove.setEnabled(bool(self.list.selectedItems()))
         )
-        analyze_url_btn.clicked.connect(self._on_analyze_url)
-        url_layout.addWidget(analyze_url_btn)
+        actions.addWidget(remove)
+        queued.addLayout(actions)
+        controls.addWidget(self.queue, 1)
+        self.queue.hide()
 
-        single_layout.addWidget(url_row)
-
-        # Sample videos collapsible section
-        samples_section = CollapsibleSection("Sample Videos")
+        links = QHBoxLayout()
+        links.addWidget(label("YouTube link", "bold"))
+        links.addStretch()
+        examples = button("Examples", "ghost")
+        examples.setToolTip("Choose a sample YouTube link")
+        menu = QMenu(examples)
         for sample in SAMPLE_VIDEOS:
-            btn = QPushButton(sample["label"])
-            btn.setToolTip(sample.get("note", ""))
-            btn.setStyleSheet(
-                "QPushButton { text-align: left; padding: 6px 10px; }"
-                "QPushButton:hover { background-color: #e8f4fd; }"
+            menu.addAction(
+                sample["label"], lambda checked=False, url=sample["url"]: self.url.setText(url)
             )
-            url = sample["url"]
-            btn.clicked.connect(lambda checked, u=url: self._start_analysis_url(u))
-            samples_section.add_widget(btn)
-        single_layout.addWidget(samples_section)
-
-        # Progress area
-        self._single_progress = QProgressBar()
-        self._single_progress.setRange(0, 1000)
-        self._single_progress.setValue(0)
-        self._single_progress.setVisible(False)
-        single_layout.addWidget(self._single_progress)
-
-        self._single_status = QLabel("")
-        self._single_status.setStyleSheet("color: #666666; font-size: 12px;")
-        single_layout.addWidget(self._single_status)
-
-        single_layout.addStretch()
-        self._tabs.addTab(single_tab, "Single Video")
-
-        # --- Batch Analysis Tab ---
-        batch_tab = QWidget()
-        batch_layout = QVBoxLayout(batch_tab)
-        batch_layout.setSpacing(12)
-        batch_layout.setContentsMargins(16, 16, 16, 16)
-
-        batch_label = QLabel("Queue videos for batch analysis:")
-        batch_label.setStyleSheet("font-weight: bold; font-size: 14px;")
-        batch_layout.addWidget(batch_label)
-
-        self._batch_list = QListWidget()
-        self._batch_list.setMinimumHeight(200)
-        batch_layout.addWidget(self._batch_list)
-
-        # Batch buttons row
-        btn_row = QWidget()
-        btn_layout = QHBoxLayout(btn_row)
-        btn_layout.setContentsMargins(0, 0, 0, 0)
-
-        add_file_btn = QPushButton("Add File...")
-        add_file_btn.clicked.connect(self._batch_add_file)
-        add_file_btn.setStyleSheet(
-            "QPushButton { background-color: #0078d7; color: white; border-radius: 4px;"
-            "padding: 8px 12px; }"
-            "QPushButton:hover { background-color: #005fa3; }"
+        examples.setMenu(menu)
+        links.addWidget(examples)
+        controls.addLayout(links)
+        entry = QHBoxLayout()
+        self.url = QLineEdit()
+        self.url.setAccessibleName("YouTube video link")
+        self.url.setPlaceholderText("Paste a video URL")
+        self.url.setClearButtonEnabled(True)
+        self.url.returnPressed.connect(self.add_link)
+        self.url.textChanged.connect(self._refresh_action)
+        entry.addWidget(self.url, 1)
+        add_link = button("Add", "", "plus")
+        add_link.clicked.connect(self.add_link)
+        entry.addWidget(add_link)
+        controls.addLayout(entry)
+        self.strict = QCheckBox("High confidence only")
+        self.strict.setToolTip(
+            "Skip lower-quality frames and tracks with less than three seconds of usable footage."
         )
-        btn_layout.addWidget(add_file_btn)
+        controls.addWidget(self.strict)
+        layout.addWidget(self.input_area, 1)
 
-        add_url_btn = QPushButton("Add YouTube URL...")
-        add_url_btn.clicked.connect(self._batch_add_url)
-        add_url_btn.setStyleSheet(
-            "QPushButton { background-color: #0078d7; color: white; border-radius: 4px;"
-            "padding: 8px 12px; }"
-            "QPushButton:hover { background-color: #005fa3; }"
-        )
-        btn_layout.addWidget(add_url_btn)
+        self.message = label("", "warning", wrap=True)
+        self.message.setMaximumHeight(60)
+        self.message.hide()
+        layout.addWidget(self.message)
+        self.start = button("Analyze video", "primary")
+        self.start.clicked.connect(self._start)
+        self.start.setMinimumHeight(28)
+        self.start.setEnabled(False)
+        layout.addWidget(self.start)
+        self.progress_area = QWidget()
+        progress = QVBoxLayout(self.progress_area)
+        progress.setContentsMargins(0, 10, 0, 10)
+        progress.addStretch()
+        self.status = label("", "copy", wrap=True)
+        progress.addWidget(self.status)
+        self.bar = QProgressBar()
+        self.bar.setTextVisible(False)
+        self.bar.setRange(0, 1000)
+        progress.addWidget(self.bar)
+        progress.addStretch()
+        self.stop = button("Cancel", "", "close")
+        self.stop.clicked.connect(self.cancel)
+        progress.addWidget(self.stop)
+        self.progress_area.hide()
+        layout.addWidget(self.progress_area, 1)
+        self.example = DemoPanel()
+        self.example.try_demo.clicked.connect(self.demo)
+        split.addWidget(self.example, 4)
 
-        remove_btn = QPushButton("Remove Selected")
-        remove_btn.clicked.connect(self._batch_remove_selected)
-        remove_btn.setStyleSheet(
-            "QPushButton { background-color: #dc3545; color: white; border-radius: 4px;"
-            "padding: 8px 12px; }"
-            "QPushButton:hover { background-color: #c82333; }"
-        )
-        btn_layout.addWidget(remove_btn)
-
-        btn_layout.addStretch()
-
-        analyze_all_btn = QPushButton("Analyze All")
-        analyze_all_btn.clicked.connect(self._batch_analyze)
-        analyze_all_btn.setStyleSheet(
-            "QPushButton { background-color: #28a745; color: white; border-radius: 4px;"
-            "padding: 8px 16px; font-weight: bold; font-size: 14px; }"
-            "QPushButton:hover { background-color: #1e7e34; }"
-        )
-        btn_layout.addWidget(analyze_all_btn)
-
-        batch_layout.addWidget(btn_row)
-
-        # Batch progress area
-        self._batch_progress = QProgressBar()
-        self._batch_progress.setRange(0, 1000)
-        self._batch_progress.setValue(0)
-        self._batch_progress.setVisible(False)
-        batch_layout.addWidget(self._batch_progress)
-
-        self._batch_status = QLabel("")
-        self._batch_status.setStyleSheet("color: #666666; font-size: 12px;")
-        batch_layout.addWidget(self._batch_status)
-
-        batch_layout.addStretch()
-        self._tabs.addTab(batch_tab, "Batch Analysis")
-
-    def _setup_results_back_button(self) -> None:
-        back_btn = QPushButton("New Analysis")
-        back_btn.setFixedWidth(140)
-        back_btn.setStyleSheet(
-            "QPushButton { background-color: #6c757d; color: white; border-radius: 4px;"
-            "padding: 8px 16px; font-weight: bold; }"
-            "QPushButton:hover { background-color: #545b62; }"
-        )
-        back_btn.clicked.connect(self._back_to_input)
-        self._results_layout.addWidget(back_btn, alignment=Qt.AlignmentFlag.AlignLeft)
-
-    # --- Single video actions ---
-
-    def _browse_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
+    def browse(self) -> None:
+        files, _ = QFileDialog.getOpenFileNames(
             self,
-            "Select Video File",
+            "Choose videos",
             "",
-            "Video Files (*.mp4 *.avi *.mkv *.mov *.webm);;All Files (*)",
+            "Video files (" + " ".join("*" + s for s in VIDEO_EXTENSIONS) + ")",
         )
-        if path:
-            self._on_file_selected(path)
+        self.add_sources(files)
 
-    def _on_file_selected(self, path: str) -> None:
-        self._start_analysis(path)
+    def _refresh_action(self) -> None:
+        count = len(self.paths) + bool(self.url.text().strip())
+        self.start.setText(f"Analyze {count} videos" if count > 1 else "Analyze video")
+        self.start.setEnabled(count > 0)
 
-    def _on_analyze_url(self) -> None:
-        url = self._url_input.text().strip()
-        if not url:
-            QMessageBox.warning(self, "Input Required", "Please enter a YouTube URL.")
+    def add_link(self) -> bool:
+        value = self.url.text().strip()
+        if not VideoSource(value).is_youtube:
+            self.show_error("Paste a full YouTube video link, including https://.")
+            self.url.setFocus()
+            return False
+        self.add_sources([value])
+        self.url.clear()
+        return True
+
+    def add_sources(self, paths: list[str]) -> None:
+        if not paths:
             return
-        self._start_analysis_url(url)
+        self.message.hide()
+        for path in paths:
+            remote = VideoSource(path).is_youtube
+            if not remote:
+                local = Path(path).expanduser()
+                if local.suffix.lower() not in VIDEO_EXTENSIONS or not local.is_file():
+                    self.show_error("Choose a supported local video file or a YouTube video link.")
+                    continue
+                path = str(local.resolve())
+            if path in self.paths:
+                continue
+            self.paths.append(path)
+            row = QListWidgetItem(
+                icon("link" if remote else "video", BLUE), path if remote else Path(path).name
+            )
+            row.setToolTip(path)
+            self.list.addItem(row)
+            self.list.clearSelection()
+            self.list.setCurrentItem(row)
+        self._sync_queue()
 
-    def _start_analysis_url(self, url: str) -> None:
-        self._single_status.setText("Downloading video...")
-        self._single_progress.setVisible(True)
-        self._single_progress.setValue(0)
+    def remove_selected(self) -> None:
+        for index in sorted((i.row() for i in self.list.selectedIndexes()), reverse=True):
+            self.list.takeItem(index)
+            self.paths.pop(index)
+        self.message.hide()
+        self._sync_queue()
 
-        try:
-            resolved = _resolve_video_input(url)
-        except RuntimeError as e:
-            self._single_status.setText(f"Error: {e}")
-            self._single_progress.setVisible(False)
-            QMessageBox.critical(self, "Download Error", str(e))
+    def _sync_queue(self) -> None:
+        self.queue.setVisible(bool(self.paths))
+        self.drop.setVisible(not self.paths)
+        self._refresh_action()
+
+    def _start(self) -> None:
+        if self.url.text().strip() and not self.add_link():
             return
+        if self.paths:
+            self.analyze.emit(self.paths.copy(), self.strict.isChecked())
 
-        self._start_analysis(resolved)
-
-    def _start_analysis(self, video_path: str) -> None:
-        if self._worker and self._worker.isRunning():
-            QMessageBox.warning(self, "Busy", "An analysis is already running.")
-            return
-
-        self._single_progress.setVisible(True)
-        self._single_progress.setValue(0)
-        self._single_status.setText("Starting analysis...")
-
-        self._worker = AnalysisWorker(video_path=video_path)
-        self._worker.progress.connect(self._on_single_progress)
-        self._worker.finished.connect(self._on_analysis_finished)
-        self._worker.error.connect(self._on_analysis_error)
-        self._worker.start()
-
-    def _on_single_progress(self, value: float, msg: str) -> None:
-        self._single_progress.setValue(int(value * 1000))
-        self._single_status.setText(msg)
-
-    def _on_analysis_finished(self, result: object) -> None:
-        self._single_progress.setVisible(False)
-        self._single_status.setText("Analysis complete.")
-        self._show_results(result)
-
-    def _on_analysis_error(self, msg: str) -> None:
-        self._single_progress.setVisible(False)
-        self._single_status.setText(f"Error: {msg}")
-        QMessageBox.critical(self, "Analysis Error", msg)
-
-    # --- Batch actions ---
-
-    def _batch_add_file(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Select Video File",
-            "",
-            "Video Files (*.mp4 *.avi *.mkv *.mov *.webm);;All Files (*)",
+    def set_busy(self, busy: bool) -> None:
+        self.setAcceptDrops(not busy)
+        self.message.hide()
+        self.heading.setText("Measuring blinks" if busy else "Analyze a video")
+        self.intro.setText(
+            "The detector checks each frame locally."
+            if busy
+            else "Count blinks, then check each one frame by frame."
         )
-        if path:
-            self._batch_list.addItem(path)
+        self.progress_area.setVisible(busy)
+        self.input_area.setVisible(not busy)
+        self.start.setVisible(not busy)
+        self.stop.setEnabled(True)
+        self.example.try_demo.setEnabled(not busy)
+        if busy:
+            self.update_progress(0, "Preparing analysis")
 
-    def _batch_add_url(self) -> None:
-        url, ok = QInputDialog.getText(
-            self, "Add YouTube URL", "YouTube URL:"
-        )
-        if ok and url.strip():
-            self._batch_list.addItem(url.strip())
+    def update_progress(self, value: float, message: str) -> None:
+        self.bar.setValue(round(value * 1000))
+        self.status.setText(f"{message}   {value:.0%}")
 
-    def _batch_remove_selected(self) -> None:
-        for item in self._batch_list.selectedItems():
-            row = self._batch_list.row(item)
-            self._batch_list.takeItem(row)
+    def show_error(self, message: str) -> None:
+        self.message.setText(message[:220])
+        self.message.setToolTip(message)
+        self.message.show()
 
-    def _batch_analyze(self) -> None:
-        count = self._batch_list.count()
-        if count == 0:
-            QMessageBox.warning(self, "No Videos", "Please add at least one video to analyze.")
+    def _highlight(self, active: bool) -> None:
+        target = self.drop if not self.paths else self.list
+        target.setProperty("active", active)
+        target.style().unpolish(target)
+        target.style().polish(target)
+
+    def dragEnterEvent(self, event) -> None:
+        if any(
+            u.isLocalFile() and u.toLocalFile().lower().endswith(VIDEO_EXTENSIONS)
+            for u in event.mimeData().urls()
+        ):
+            self._highlight(True)
+            event.acceptProposedAction()
+
+    def dragLeaveEvent(self, event) -> None:
+        self._highlight(False)
+
+    def dropEvent(self, event) -> None:
+        self._highlight(False)
+        self.add_sources([u.toLocalFile() for u in event.mimeData().urls() if u.isLocalFile()])
+        event.acceptProposedAction()
+
+
+class MainWindow(QMainWindow):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setWindowTitle("TheBlinkTest")
+        self.setMinimumSize(950, 680)
+        self.resize(1150, 790)
+        self.worker: AnalysisWorker | None = None
+        self.results = None
+        self._closing = False
+        root = QWidget()
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(0)
+        header = QFrame()
+        header.setObjectName("header")
+        row = QHBoxLayout(header)
+        row.setContentsMargins(26, 11, 24, 11)
+        row.setSpacing(10)
+        brand = label("")
+        brand.setPixmap(icon("logo", size=39).pixmap(39, 39))
+        row.addWidget(brand)
+        row.addWidget(label("TheBlinkTest", "brand"))
+        row.addStretch()
+        self.local = label("Local detection", "caption")
+        self.lock = label("")
+        self.lock.setPixmap(icon("lock", MUTED).pixmap(18, 18))
+        row.addWidget(self.lock)
+        row.addWidget(self.local)
+        self.back = button("New analysis", "ghost", "back")
+        self.back.clicked.connect(self._back)
+        self.back.hide()
+        row.addWidget(self.back)
+        self.export = button("Export CSV", "primary", "save")
+        self.export_menu = QMenu(self.export)
+        self.export_menu.addAction("Events and decisions…", lambda: self.results.export(True))
+        self.export_menu.addAction("Per-person summary…", lambda: self.results.export(False))
+        self.export.setMenu(self.export_menu)
+        self.export.hide()
+        row.addWidget(self.export)
+        row.addSpacing(6)
+        row.addWidget(rule(True))
+        info = button("Help", "ghost", "info")
+        info.clicked.connect(self._help)
+        row.addWidget(info)
+        layout.addWidget(header)
+        self.pages = QStackedWidget()
+        self.sources = Sources()
+        self.pages.addWidget(self.sources)
+        self.sources.analyze.connect(self.analyze)
+        self.sources.demo.connect(self.demo)
+        self.sources.cancel.connect(self._cancel)
+        layout.addWidget(self.pages, 1)
+
+    def demo(self) -> None:
+        self.show_result(demo_result(), demo=True)
+
+    def analyze(self, paths: list[str], strict: bool) -> None:
+        if self.worker or self.results or not paths:
             return
+        self.sources.set_busy(True)
+        self.worker = AnalysisWorker(paths, strict, self)
+        self.worker.progress.connect(self.sources.update_progress)
+        self.worker.finished.connect(self._finished)
+        self.worker.start()
 
-        if self._worker and self._worker.isRunning():
-            QMessageBox.warning(self, "Busy", "An analysis is already running.")
-            return
+    def _cancel(self) -> None:
+        if self.worker:
+            self.worker.requestInterruption()
+            self.sources.stop.setEnabled(False)
+            self.sources.status.setText("Stopping after the current operation…")
 
-        # Resolve all paths/URLs
-        video_paths: list[str] = []
-        self._batch_status.setText("Resolving video sources...")
-        self._batch_progress.setVisible(True)
-        self._batch_progress.setValue(0)
+    def _finished(self) -> None:
+        worker, self.worker = self.worker, None
+        worker.deleteLater()
+        self.sources.set_busy(False)
+        if self._closing:
+            QTimer.singleShot(0, self.close)
+        elif worker.error:
+            self.sources.show_error(worker.error)
+        elif worker.result is not None and not worker.isInterruptionRequested():
+            self.show_result(worker.result)
 
-        try:
-            for i in range(count):
-                item_text = self._batch_list.item(i).text()
-                resolved = _resolve_video_input(item_text)
-                video_paths.append(resolved)
-        except RuntimeError as e:
-            self._batch_status.setText(f"Error: {e}")
-            self._batch_progress.setVisible(False)
-            QMessageBox.critical(self, "Error", str(e))
-            return
-
-        self._batch_status.setText("Starting batch analysis...")
-        self._worker = AnalysisWorker(video_paths=video_paths)
-        self._worker.progress.connect(self._on_batch_progress)
-        self._worker.finished.connect(self._on_analysis_finished)
-        self._worker.error.connect(self._on_batch_error)
-        self._worker.start()
-
-    def _on_batch_progress(self, value: float, msg: str) -> None:
-        self._batch_progress.setValue(int(value * 1000))
-        self._batch_status.setText(msg)
-
-    def _on_batch_error(self, msg: str) -> None:
-        self._batch_progress.setVisible(False)
-        self._batch_status.setText(f"Error: {msg}")
-        QMessageBox.critical(self, "Batch Analysis Error", msg)
-
-    # --- Results view ---
-
-    def _show_results(self, result: object) -> None:
+    def show_result(self, result, demo: bool = False) -> None:
         from blinkcounter.gui.results_widget import ResultsWidget
 
-        # Clear any previous results widget
-        for i in reversed(range(self._results_layout.count())):
-            widget = self._results_layout.itemAt(i).widget()
-            if isinstance(widget, ResultsWidget):
-                widget.setParent(None)
-                widget.deleteLater()
+        self.results = ResultsWidget(result, demo=demo)
+        self.pages.addWidget(self.results)
+        self.pages.setCurrentWidget(self.results)
+        self._review_header(True)
+        self.export.setEnabled(bool(self.results.session.tracks))
 
-        results_widget = ResultsWidget(result)  # type: ignore[arg-type]
-        self._results_layout.addWidget(results_widget)
+    def _review_header(self, review: bool) -> None:
+        self.back.setVisible(review)
+        self.export.setVisible(review)
+        self.local.setVisible(not review)
+        self.lock.setVisible(not review)
 
-        self._input_widget.setVisible(False)
-        self._results_container.setVisible(True)
+    def _back(self) -> None:
+        if self.results and self.results.may_leave():
+            self.results.dispose()
+            self.pages.setCurrentWidget(self.sources)
+            self.pages.removeWidget(self.results)
+            self.results.deleteLater()
+            self.results = None
+            self._review_header(False)
 
-    def _back_to_input(self) -> None:
-        self._results_container.setVisible(False)
-        self._input_widget.setVisible(True)
+    def closeEvent(self, event) -> None:
+        if self.worker:
+            self._closing = True
+            self._cancel()
+            event.ignore()
+            return
+        if self.results:
+            if not self.results.may_leave():
+                event.ignore()
+                return
+            self.results.dispose()
+        event.accept()
 
-        # Reset progress
-        self._single_progress.setVisible(False)
-        self._single_progress.setValue(0)
-        self._single_status.setText("")
-        self._batch_progress.setVisible(False)
-        self._batch_progress.setValue(0)
-        self._batch_status.setText("")
+    def _help(self) -> None:
+        if self.results:
+            self.results.pause()
+        QMessageBox.information(
+            self,
+            "About TheBlinkTest",
+            "Drop videos or add YouTube links. Local files are processed on this device. "
+            "YouTube links are downloaded and cached.\n\n"
+            "Select an event or drag on the eye-openness trace. Space plays or pauses. "
+            "Use ← and → to step by one frame and R to replay a blink. Select any eye crop to see "
+            "that frame. Keep or exclude a detection, or add a missed blink. "
+            "K keeps a detection and X excludes it, then jumps to the next unchecked blink. "
+            "F jumps to an unchecked gap, shallow dip or unusual duration. "
+            "Export events before leaving to save your edits.\n\n"
+            "Astra is optional. You see the exact eye crops before sending them through Codex. "
+            "View Astra review reopens those crops and their labels offline. "
+            "Suggestions never change your measurements.\n\n"
+            "This is an experimental measurement tool. Blink counts cannot establish a person's "
+            "character, intentions or health.",
+        )

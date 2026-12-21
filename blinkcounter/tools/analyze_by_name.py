@@ -9,23 +9,22 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import logging
 import os
-import subprocess
 import sys
 import tempfile
 import time
 import warnings
-from pathlib import Path
+
+import cv2
+
+from blinkcounter.constants import FACE_MATCH_TOLERANCE
 
 # Suppress noisy warnings
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
 
 # Suppress yt-dlp error output globally
-import logging as _logging
-_logging.getLogger("yt_dlp").setLevel(_logging.CRITICAL)
-
-import cv2
-import numpy as np
+logging.getLogger("yt_dlp").setLevel(logging.CRITICAL)
 
 
 def search_youtube(query: str, max_results: int = 5) -> list[dict]:
@@ -77,7 +76,7 @@ def search_youtube(query: str, max_results: int = 5) -> list[dict]:
             except Exception:
                 continue
 
-            for entry in results.get("entries", []):
+            for entry in (results or {}).get("entries", []):
                 if not entry or (entry.get("duration") or 0) < 120:
                     continue  # Skip videos under 2 min — too short for reliable rates
                 url = entry.get("webpage_url") or entry.get("url") or f"https://www.youtube.com/watch?v={entry.get('id', '')}"
@@ -139,7 +138,8 @@ def trim_video(input_path: str, max_seconds: int = 180) -> str:
         cap.release()
         return input_path
 
-    output_path = input_path.replace(".mp4", "_trimmed.mp4")
+    fd, output_path = tempfile.mkstemp(suffix=".mp4", prefix="blink-trim-")
+    os.close(fd)
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fourcc = cv2.VideoWriter_fourcc(*"mp4v")
@@ -199,7 +199,7 @@ def find_common_person(all_results: list) -> dict | None:
                     dist = face_recognition.face_distance(
                         [candidate.face_encoding], other.face_encoding
                     )[0]
-                    if dist < 0.7:
+                    if dist < FACE_MATCH_TOLERANCE:
                         # Match found — keep the one with most visible time
                         if video_label not in matched_videos or other.total_visible_duration > matched_videos[video_label].total_visible_duration:
                             matched_videos[video_label] = other
@@ -221,8 +221,7 @@ def find_common_person(all_results: list) -> dict | None:
         per_video_rates[video_label] = person.blinks_per_minute
         per_video_persons[video_label] = person
         total_blinks += person.blink_count
-        analyzable = person.analyzable_duration if person.analyzable_duration >= 1 else person.total_visible_duration
-        total_analyzable += analyzable
+        total_analyzable += person.measured_seconds
 
     aggregate_rate = (total_blinks / total_analyzable * 60) if total_analyzable > 0 else 0
 
@@ -240,7 +239,7 @@ def find_common_person(all_results: list) -> dict | None:
     }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Search YouTube for a person and analyze their blink rate"
     )
@@ -272,7 +271,9 @@ def main() -> None:
              "Required when YouTube returns 'Sign in to confirm you're not a bot'. "
              "Also settable via BLINKCOUNTER_COOKIES_BROWSER env var.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if not args.name.strip() or min(args.videos, args.max_duration, args.frame_skip) < 1:
+        parser.error("Provide a name and positive video count, duration and frame stride.")
 
     if args.cookies_from_browser:
         os.environ["BLINKCOUNTER_COOKIES_BROWSER"] = args.cookies_from_browser
@@ -300,7 +301,6 @@ def main() -> None:
     output_dir = args.output_dir or tempfile.mkdtemp(prefix="blinkcounter_")
 
     from blinkcounter.core.video_analyzer import VideoAnalyzer
-    from blinkcounter.core.assessment import assess_person, format_assessment, format_multi_video_assessment
 
     # Step 2: Download and analyze videos until we have enough good results
     # Skip videos that give bad data (stills, too short analyzable time, download failures)
@@ -323,8 +323,8 @@ def main() -> None:
         try:
             from blinkcounter.services.youtube import download_video as dl_video, _get_cache_path
             cached = _get_cache_path(v["url"]).exists()
-            local_path = dl_video(v["url"], output_dir=output_dir)
-            local_path = trim_video(local_path, args.max_duration)
+            original = dl_video(v["url"], output_dir=output_dir)
+            local_path = trim_video(original, args.max_duration)
             print("cached" if cached else "done")
         except Exception as e:
             print(f"failed ({e})")
@@ -346,6 +346,9 @@ def main() -> None:
         except Exception as e:
             print(f"\r         Analyzing... error: {e}")
             continue
+        finally:
+            if local_path != original:
+                os.unlink(local_path)
 
         if not result.persons:
             print(f"\r         Analyzing... no faces detected ({elapsed:.0f}s) — skipping")
@@ -362,10 +365,6 @@ def main() -> None:
             print(f"\r         Analyzing... still image detected ({elapsed:.0f}s) — skipping")
             continue
 
-        if main.blinks_per_minute < 3.0:
-            print(f"\r         Analyzing... {main.blinks_per_minute:.1f}/min too low — likely bad detection, skipping")
-            continue
-
         n_persons = len(result.persons)
         print(f"\r         Analyzing... done! {main.blinks_per_minute:.1f} blinks/min "
               f"({analyzable:.0f}s analyzable, {n_persons} person(s), {elapsed:.0f}s)")
@@ -379,43 +378,27 @@ def main() -> None:
         print("No videos were successfully analyzed!")
         sys.exit(1)
 
-    # Step 3: Match the TARGET PERSON across all videos
-    # The person appearing in the most videos is likely the search subject
+    # A repeated face is a candidate match, not a verified identity.
     if len(all_results) > 1:
         print(f"\nMatching '{args.name}' across {len(all_results)} videos...")
         common = find_common_person(all_results)
 
         if common and common["video_count"] > 1:
-            # Show the matched person's face
-            if common.get("face_thumbnail") is not None:
+            if args.output_dir and common.get("face_thumbnail") is not None:
                 face_path = os.path.join(output_dir, "matched_face.png")
                 cv2.imwrite(face_path, common["face_thumbnail"])
                 print(f"  Matched face saved: {face_path}")
-                try:
-                    subprocess.Popen(["open", face_path], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                except OSError:
-                    pass
-
-            print(format_multi_video_assessment(
-                person_label=args.name,
-                per_video_rates=common["per_video_rates"],
-                aggregate_rate=common["aggregate_rate"],
-                total_analyzable=common["total_analyzable"],
-            ))
-        else:
-            print("\nCould not match the same person across videos.")
-            print("Showing individual results:\n")
-            for title, result in all_results:
-                main_person = max(result.persons, key=lambda p: p.total_visible_duration)
-                assessment = assess_person(main_person)
-                print(f"--- {title[:50]} ---")
-                print(format_assessment(assessment))
-    else:
-        # Single video
-        title, result = all_results[0]
-        main_person = max(result.persons, key=lambda p: p.total_visible_duration)
-        assessment = assess_person(main_person)
-        print(format_assessment(assessment))
+            print(f"Candidate match across {common['video_count']} videos (identity unverified)")
+            for title, rate in common["per_video_rates"].items():
+                print(f"  {rate:5.1f} blinks/min   {title[:60]}")
+            print(f"Combined   {common['total_blinks']} blinks   {common['aggregate_rate']:.1f} blinks/min"
+                  f"   {common['total_analyzable']:.1f} s usable")
+            return
+        print("No reliable match across videos.")
+    for title, result in all_results:
+        primary = max(result.persons, key=lambda p: p.total_visible_duration)
+        print(f"{title[:60]}   {primary.label}   {primary.blink_count} blinks   "
+              f"{primary.blinks_per_minute:.1f} blinks/min   {primary.measured_seconds:.1f} s usable")
 
 
 if __name__ == "__main__":

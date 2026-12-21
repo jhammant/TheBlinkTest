@@ -20,7 +20,6 @@ import sys
 from pathlib import Path
 
 import cv2
-import numpy as np
 import torch
 import torch.nn as nn
 import torch.optim as optim
@@ -421,7 +420,6 @@ def main() -> None:
         full_dataset = ImageFolderEyeDataset(args.data_dir, transform=None)
 
         # Split into train/val
-        from torch.utils.data import random_split
         n_val = max(1, int(len(full_dataset) * args.val_split))
         n_train = len(full_dataset) - n_val
         train_indices, val_indices = torch.utils.data.random_split(

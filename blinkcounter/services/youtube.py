@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import tempfile
 from pathlib import Path
 from typing import Callable, Optional
 
 import yt_dlp
+
+from blinkcounter.core.models import VideoSource
 
 logger = logging.getLogger(__name__)
 
@@ -20,11 +21,9 @@ _CACHE_DIR = Path.home() / ".cache" / "blinkcounter" / "videos"
 def get_cookies_from_browser() -> Optional[tuple]:
     """Return a yt-dlp cookiesfrombrowser tuple.
 
-    Defaults to ("chrome",) so YouTube doesn't block requests as bot traffic.
-    Override via BLINKCOUNTER_COOKIES_BROWSER (e.g. safari, firefox, edge,
-    brave, chromium, opera, vivaldi, whale). Set to "none" to disable.
+    No browser data is used unless BLINKCOUNTER_COOKIES_BROWSER is set.
     """
-    browser = os.environ.get("BLINKCOUNTER_COOKIES_BROWSER", "chrome").strip().lower()
+    browser = os.environ.get("BLINKCOUNTER_COOKIES_BROWSER", "none").strip().lower()
     if not browser or browser == "none":
         return None
     return (browser,)
@@ -57,6 +56,8 @@ def download_video(
     Raises:
         yt_dlp.utils.DownloadError: If the download fails.
     """
+    if not VideoSource(url).is_youtube:
+        raise ValueError("Enter a YouTube video link.")
     # Check cache first
     cache_path = _get_cache_path(url)
     if cache_path.exists() and cache_path.stat().st_size > 0:
@@ -89,13 +90,13 @@ def download_video(
 
     ydl_opts = {
         "format": (
-            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]"
-            "/best[height<=720][ext=mp4]"
-            "/best"
+            "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
         ),
         "outtmpl": os.path.join(output_dir, "%(title)s.%(ext)s"),
         "progress_hooks": [_progress_hook],
         "quiet": True,
+        "noplaylist": True,
+        "socket_timeout": 15,
         "no_warnings": True,
         # YouTube's JS challenge — fetch the solver script from yt-dlp's GitHub.
         "remote_components": ["ejs:github"],
@@ -115,6 +116,7 @@ def download_video(
     # Copy to cache for future reuse
     if filepath != str(cache_path) and os.path.exists(filepath):
         import shutil
+
         try:
             shutil.copy2(filepath, cache_path)
             logger.info("Cached video: %s", cache_path)

@@ -233,7 +233,7 @@ def main():
     print(f"  Video:              {VIDEO_PATH}")
     print(f"  Face match tol:     {FACE_MATCH_TOLERANCE}")
     print(f"  Blink duration:     {MIN_BLINK_MS}-{MAX_BLINK_MS} ms")
-    print(f"  [A] Haar cascade:   haarcascade_eye.xml")
+    print("  [A] Haar cascade:   haarcascade_eye.xml")
     print(f"  [A] Scale/Neigh:    {HAAR_SCALE_FACTOR}/{HAAR_MIN_NEIGHBORS}")
     print(f"  [B] Diff window:    {DIFF_ROLLING_WINDOW} frames")
     print(f"  [B] Spike mult:     {DIFF_SPIKE_MULTIPLIER}x rolling avg")

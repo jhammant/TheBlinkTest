@@ -5,113 +5,136 @@ from __future__ import annotations
 import argparse
 import sys
 import warnings
+from pathlib import Path
+
+from blinkcounter.core.models import VideoSource
 
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
 
 
-def ensure_models():
-    """Download required models if not present."""
-    from pathlib import Path
-
-    models_dir = Path(__file__).parent / "models"
-    predictor = models_dir / "shape_predictor_68_face_landmarks.dat"
-
-    if not predictor.exists():
-        print("First run — downloading required models...")
-        import subprocess
-        script = models_dir / "download_models.sh"
-        if script.exists():
-            subprocess.run(["bash", str(script)], check=True)
-        else:
-            # Direct download of just the dlib predictor
-            import urllib.request
-            import bz2
-            url = "http://dlib.net/files/shape_predictor_68_face_landmarks.dat.bz2"
-            bz2_path = str(predictor) + ".bz2"
-            print(f"  Downloading dlib shape predictor...")
-            urllib.request.urlretrieve(url, bz2_path)
-            print(f"  Extracting...")
-            with open(bz2_path, "rb") as f:
-                data = bz2.decompress(f.read())
-            with open(str(predictor), "wb") as f:
-                f.write(data)
-            import os
-            os.remove(bz2_path)
-            print("  Done!")
+def _stride(value: str) -> int:
+    stride = int(value)
+    if stride < 1:
+        raise argparse.ArgumentTypeError("Frame stride must be positive.")
+    return stride
 
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser(
         prog="theblinktest",
-        description="Analyze blink rates in videos to detect anomalous blinking patterns.",
+        description="Measure and review blink events in video.",
     )
-    subparsers = parser.add_subparsers(dest="command", help="Available commands")
+    commands = parser.add_subparsers(dest="command", required=True)
+    analyze = commands.add_parser("analyze", help="Search YouTube for a person")
+    analyze.add_argument("name", help="Person's name to search for")
+    analyze.add_argument("--videos", type=int, default=3, help="Number of videos (default 3)")
+    analyze.add_argument(
+        "--max-duration", type=int, default=180, help="Max seconds per video (default 180)"
+    )
 
-    # analyze command
-    analyze_parser = subparsers.add_parser("analyze", help="Analyze a person by name (searches YouTube)")
-    analyze_parser.add_argument("name", help="Person's name to search for")
-    analyze_parser.add_argument("--videos", type=int, default=3, help="Number of videos (default: 3)")
-    analyze_parser.add_argument("--high-confidence", action="store_true", help="Only use high-quality segments")
-    analyze_parser.add_argument("--frame-skip", type=int, default=1, help="Process every Nth frame (default: 1)")
-    analyze_parser.add_argument("--max-duration", type=int, default=180, help="Max seconds per video (default: 180)")
+    video = commands.add_parser("video", help="Analyze a local video or YouTube link")
+    video.add_argument("path", help="Path to video file or YouTube URL")
+    video.add_argument("--events-csv", type=Path, help="Write one row per detected blink")
+    video.add_argument("--summary-csv", type=Path, help="Write one row per person")
 
-    # video command
-    video_parser = subparsers.add_parser("video", help="Analyze a local video file or YouTube URL")
-    video_parser.add_argument("path", help="Path to video file or YouTube URL")
-    video_parser.add_argument("--high-confidence", action="store_true", help="Only use high-quality segments")
-    video_parser.add_argument("--frame-skip", type=int, default=1, help="Process every Nth frame (default: 1)")
+    gui = commands.add_parser("gui", help="Launch the interactive blink reviewer")
+    gui.add_argument("sources", nargs="*", help="Local videos or YouTube links to queue")
+    gui.add_argument("--demo", action="store_true", help="Try a synthetic example offline")
 
-    # gui command
-    subparsers.add_parser("gui", help="Launch the graphical interface")
+    for command in (analyze, video):
+        command.add_argument(
+            "--frame-skip", type=_stride, default=1, help="Process every Nth frame"
+        )
+    for command in (analyze, video, gui):
+        command.add_argument(
+            "--high-confidence", action="store_true", help="Use only clear segments"
+        )
 
     args = parser.parse_args()
 
-    if not args.command:
-        parser.print_help()
-        sys.exit(1)
+    if args.command == "gui":
+        if args.sources and args.demo:
+            gui.error("Choose the demo or provide videos.")
+        from blinkcounter.main import main as gui_main
 
-    ensure_models()
+        try:
+            sys.exit(gui_main(args.sources, demo=args.demo, strict=args.high_confidence))
+        except ModuleNotFoundError as exc:
+            if exc.name != "PyQt6":
+                raise
+            gui.error("Install GUI support from this checkout with pip install -e '.[gui]'")
 
     if args.command == "analyze":
         from blinkcounter.tools.analyze_by_name import main as analyze_main
-        # Inject args into sys.argv for the analyze_by_name script
-        sys.argv = ["blink-analyze", args.name,
-                     "--videos", str(args.videos),
-                     "--max-duration", str(args.max_duration),
-                     "--frame-skip", str(args.frame_skip)]
+
+        arguments = [
+            args.name,
+            "--videos",
+            str(args.videos),
+            "--max-duration",
+            str(args.max_duration),
+            "--frame-skip",
+            str(args.frame_skip),
+        ]
         if args.high_confidence:
-            sys.argv.append("--high-confidence")
-        analyze_main()
+            arguments.append("--high-confidence")
+        analyze_main(arguments)
+        return
 
-    elif args.command == "video":
-        from blinkcounter.core.video_analyzer import VideoAnalyzer
-        from blinkcounter.core.assessment import assess_person, format_assessment
+    from blinkcounter.core.review import ReviewSession
+    from blinkcounter.core.video_analyzer import VideoAnalyzer
 
-        path = args.path
-        if path.startswith("http"):
-            from blinkcounter.services.youtube import download_video
-            print(f"Downloading: {path}")
-            path = download_video(path)
+    path = args.path
+    for output in (args.events_csv, args.summary_csv):
+        if output and (output.suffix.lower() != ".csv" or output.resolve() == Path(path).resolve()):
+            video.error("Choose a separate .csv output file.")
+    if (
+        args.events_csv
+        and args.summary_csv
+        and args.events_csv.resolve() == args.summary_csv.resolve()
+    ):
+        video.error("Choose different files for events and summary.")
+    if VideoSource(path).is_youtube:
+        from yt_dlp.utils import DownloadError
 
-        print(f"Analyzing: {path}")
-        analyzer = VideoAnalyzer(high_confidence=args.high_confidence, frame_skip=args.frame_skip)
-        result = analyzer.analyze(path, lambda v, m="": print(f"\r  {int(v*100)}%", end="", flush=True))
-        print()
+        from blinkcounter.services.youtube import download_video
 
-        if result.persons:
-            main_person = max(result.persons, key=lambda p: p.total_visible_duration)
-            assessment = assess_person(main_person)
-            print(format_assessment(assessment))
-        else:
-            print("No faces detected in video.")
-
-    elif args.command == "gui":
+        print("Downloading video…")
         try:
-            from blinkcounter.main import main as gui_main
-            gui_main()
-        except ImportError:
-            print("GUI requires PyQt6. Install with: pip install theblinktest[gui]")
-            sys.exit(1)
+            path = download_video(path)
+        except (DownloadError, OSError, ValueError):
+            video.error("Could not download the YouTube video. Check the link and connection.")
+    elif not Path(path).is_file():
+        video.error("Choose an existing local video or a YouTube video link.")
+
+    def progress(value: float, message: str) -> None:
+        if sys.stdout.isatty():
+            print(f"\r  {value:.0%}", end="", flush=True)
+
+    analyzer = VideoAnalyzer(high_confidence=args.high_confidence, frame_skip=args.frame_skip)
+    try:
+        result = analyzer.analyze(path, progress)
+        result.video_source = args.path
+        session = ReviewSession(result)
+        print(
+            f"\n{result.duration_seconds:.1f} seconds, {result.fps:g} fps, {result.frames_processed:,} frames processed"
+        )
+        if not session.tracks:
+            print("No usable face tracks. Try a clearer view of the eyes.")
+        for track in session.tracks:
+            rate = (
+                f"{track.rate:.1f} blinks/min" if track.rate is not None else "too short for a rate"
+            )
+            print(
+                f"{track.person.label}   {track.count} blinks   {rate}   "
+                f"{track.person.measured_seconds:.1f} s usable"
+            )
+        if args.events_csv:
+            session.export(args.events_csv, events=True)
+        if args.summary_csv:
+            session.export(args.summary_csv, events=False)
+    except (ValueError, OSError) as exc:
+        video.error(str(exc))
 
 
 if __name__ == "__main__":

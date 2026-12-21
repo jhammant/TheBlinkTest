@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import logging
+from concurrent.futures import CancelledError
+from pathlib import Path
 from typing import Callable, Optional
 
 import face_recognition
-import numpy as np
 
 from blinkcounter.constants import FACE_MATCH_TOLERANCE, PERSON_LABELS
 from blinkcounter.core.models import (
@@ -16,7 +17,7 @@ from blinkcounter.core.models import (
     Person,
     VideoSource,
 )
-from blinkcounter.core.video_analyzer import VideoAnalyzer
+from blinkcounter.core.video_analyzer import Cancelled, VideoAnalyzer
 from blinkcounter.services.youtube import download_video
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,8 @@ class BatchAnalyzer:
         self,
         sources: list[str] | list[VideoSource],
         progress_callback: Optional[Callable[[float, str], None]] = None,
+        *,
+        cancelled: Cancelled | None = None,
     ) -> BatchResult:
         """Analyze a batch of video sources and match persons across videos.
 
@@ -53,38 +56,40 @@ class BatchAnalyzer:
         video_results: list[AnalysisResult] = []
         total_sources = len(video_sources)
 
+        analyzer = VideoAnalyzer(high_confidence=self._high_confidence)
         for idx, source in enumerate(video_sources):
-            video_label = source.label or source.path_or_url
-            if progress_callback:
-                progress_callback(
-                    idx / total_sources,
-                    f"Processing video {idx + 1}/{total_sources}: {video_label}",
-                )
 
-            # Download YouTube videos if needed
-            video_path = source.path_or_url
-            if source.is_youtube:
+            def report(fraction: float, message: str) -> None:
+                if cancelled and cancelled():
+                    raise CancelledError()
                 if progress_callback:
                     progress_callback(
-                        idx / total_sources,
-                        f"Downloading: {video_label}",
+                        0.98 * (idx + fraction) / total_sources,
+                        f"Video {idx + 1} of {total_sources}   {message}",
                     )
-                video_path = download_video(source.path_or_url)
 
-            # Analyze the video
-            def _video_progress(p: float) -> None:
-                if progress_callback:
-                    overall = (idx + p) / total_sources
-                    progress_callback(overall, f"Analyzing: {video_label}")
+            report(0, "Preparing video")
+            video_path = source.path_or_url
+            download_share = 0.15 if source.is_youtube else 0.0
+            if source.is_youtube:
+                video_path = download_video(
+                    source.path_or_url,
+                    progress_callback=lambda p, message: report(p * download_share, message),
+                )
+            elif not Path(video_path).is_file():
+                raise ValueError("Choose an existing local file or a direct YouTube video link.")
 
-            analyzer = VideoAnalyzer(high_confidence=self._high_confidence)
-            result = analyzer.analyze(video_path, _video_progress)
+            def _video_progress(p: float, message: str = "") -> None:
+                report(download_share + p * (1 - download_share), message)
+
+            result = analyzer.analyze(video_path, _video_progress, cancelled=cancelled)
+            result.local_path = video_path
             # Override video_source with the original URL/path
             result.video_source = source.path_or_url
             video_results.append(result)
 
         if progress_callback:
-            progress_callback(0.95, "Matching persons across videos...")
+            progress_callback(0.98, "Matching people across videos")
 
         matched_persons = self._match_persons_across_videos(video_results)
 
@@ -96,9 +101,7 @@ class BatchAnalyzer:
             matched_persons=matched_persons,
         )
 
-    def _match_persons_across_videos(
-        self, results: list[AnalysisResult]
-    ) -> list[MatchedPerson]:
+    def _match_persons_across_videos(self, results: list[AnalysisResult]) -> list[MatchedPerson]:
         """Match persons across multiple video results using face encodings.
 
         Groups persons with similar face encodings and builds MatchedPerson
@@ -121,6 +124,8 @@ class BatchAnalyzer:
 
             if person.face_encoding is not None:
                 for group in groups:
+                    if any(source == video_source for source, _ in group):
+                        continue
                     # Compare against the first person in each group that has an encoding
                     for _, group_person in group:
                         if group_person.face_encoding is not None:
@@ -152,6 +157,7 @@ class BatchAnalyzer:
             per_video_rates: dict[str, float] = {}
             per_video_blink_counts: dict[str, int] = {}
             per_video_durations: dict[str, float] = {}
+            per_video_ids: dict[str, str] = {}
             best_thumbnail = None
             best_thumbnail_size = 0
             best_encoding = None
@@ -159,7 +165,8 @@ class BatchAnalyzer:
             for video_source, person in group:
                 per_video_rates[video_source] = person.blinks_per_minute
                 per_video_blink_counts[video_source] = person.blink_count
-                per_video_durations[video_source] = person.total_visible_duration
+                per_video_durations[video_source] = person.measured_seconds
+                per_video_ids[video_source] = person.id
 
                 # Pick the largest face thumbnail as the best one
                 if person.face_thumbnail is not None:
@@ -179,6 +186,7 @@ class BatchAnalyzer:
                     per_video_rates=per_video_rates,
                     per_video_blink_counts=per_video_blink_counts,
                     per_video_durations=per_video_durations,
+                    per_video_ids=per_video_ids,
                 )
             )
 

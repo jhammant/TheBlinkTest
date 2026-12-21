@@ -6,7 +6,6 @@ ground truth comparison, cross-video consistency checks, and edge cases.
 """
 
 import os
-import sys
 import tempfile
 import time
 
@@ -160,7 +159,6 @@ def main():
 
     analyzer = VideoAnalyzer()
     summary_rows = []
-    temp_files = []
 
     # ------------------------------------------------------------------
     # 1. Ground truth test
@@ -177,7 +175,7 @@ def main():
         accuracy = (1 - abs(detected - GROUND_TRUTH_BLINKS) / GROUND_TRUTH_BLINKS) * 100
         error = detected - GROUND_TRUTH_BLINKS
         fp_rate = max(0, error) / GROUND_TRUTH_BLINKS * 100 if GROUND_TRUTH_BLINKS > 0 else 0
-        print(f"\n  ** Ground Truth Report **")
+        print("\n  ** Ground Truth Report **")
         print(f"  Expected: {GROUND_TRUTH_BLINKS} | Detected: {detected}")
         print(f"  Error: {error:+d} | Accuracy: {accuracy:.1f}%")
         print(f"  False positive rate: {fp_rate:.1f}%")
@@ -249,7 +247,7 @@ def main():
         mean_rate = statistics.mean(tanuja_rates)
         stdev_rate = statistics.stdev(tanuja_rates) if len(tanuja_rates) > 1 else 0
         cv = (stdev_rate / mean_rate * 100) if mean_rate > 0 else 0
-        print(f"\n  ** Tanuja Cross-Video Consistency **")
+        print("\n  ** Tanuja Cross-Video Consistency **")
         print(f"  Blink rates (bpm): {[f'{r:.1f}' for r in tanuja_rates]}")
         print(f"  Mean: {mean_rate:.1f} bpm | StdDev: {stdev_rate:.1f} | CV: {cv:.1f}%")
         print(f"  Blink counts: {tanuja_counts}")

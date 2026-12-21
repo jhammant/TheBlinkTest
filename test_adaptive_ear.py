@@ -217,7 +217,7 @@ def main():
 
     print("=" * 60)
     print("  Comparison: fixed threshold @ 0.22 detected ~8 blinks/min")
-    print(f"  Adaptive approach detected: "
+    print("  Adaptive approach detected: "
           + ", ".join(f"Person {t.person_id}: {t.blinks_per_minute:.1f} blinks/min"
                       for t in trackers))
     print("=" * 60)

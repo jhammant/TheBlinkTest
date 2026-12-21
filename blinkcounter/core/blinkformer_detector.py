@@ -100,10 +100,9 @@ def _build_blinkformer(dim: int = 1024, depth: int = 6, heads: int = 16,
             ) if project_out else nn.Identity()
 
         def forward(self, x):
-            from einops import rearrange
             from torch import einsum
 
-            b, n, _, h = *x.shape, self.heads
+            h = self.heads
             qkv = self.to_qkv(x).chunk(3, dim=-1)
             q, k, v = map(
                 lambda t: rearrange(t, "b n (h d) -> b h n d", h=h), qkv
@@ -411,7 +410,6 @@ class BlinkFormerDetector:
 
         # Sliding window classification
         events: list[BlinkFormerEvent] = []
-        num_windows = (len(eye_crops) - SEQUENCE_LENGTH) // self.stride + 1
 
         # Batch processing for efficiency
         batch_size = 32

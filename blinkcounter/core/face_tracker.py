@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Optional
 
 import cv2
@@ -11,30 +10,17 @@ import dlib
 import face_recognition
 import numpy as np
 
-from blinkcounter.constants import (
-    FACE_ENCODING_UPDATE_INTERVAL,
-    FACE_MATCH_TOLERANCE,
-    PERSON_LABELS,
-)
+from blinkcounter.constants import FACE_MATCH_TOLERANCE, PERSON_LABELS
 from blinkcounter.core.models import Person
-
-# Path to the bundled dlib 68-landmark shape predictor
-_PREDICTOR_PATH = str(
-    Path(__file__).parent.parent / "models" / "shape_predictor_68_face_landmarks.dat"
-)
-
-# dlib 68-landmark eye indices
-_LEFT_EYE_INDICES = list(range(36, 42))
-_RIGHT_EYE_INDICES = list(range(42, 48))
 
 # Tracking constants
 _CORRELATION_TRACKER_CONFIDENCE_THRESHOLD = 6.0  # Below this, re-detect
-_MERGE_INTERVAL = 100  # Run person merge every N frames
-_MERGE_ENCODING_THRESHOLD = 0.8  # Encoding distance for merging persons
 _SPATIAL_WEIGHT = 0.3  # Weight for spatial distance in matching
 _ENCODING_WEIGHT = 0.7  # Weight for encoding distance in matching
 _WEIGHTED_MATCH_THRESHOLD = 0.8  # Combined score threshold for matching
-_ENCODING_RECOMPUTE_INTERVAL = 90  # Re-compute encoding every N frames of visibility (less frequent = faster)
+_ENCODING_RECOMPUTE_INTERVAL = (
+    90  # Re-compute encoding every N frames of visibility (less frequent = faster)
+)
 _MAX_SPATIAL_DISTANCE = 300.0  # Normalisation factor for spatial distance (pixels)
 _INACTIVE_GRACE_FRAMES = 30  # Keep inactive trackers for this many frames before discarding
 
@@ -58,19 +44,22 @@ class FaceTracker:
     """Tracks multiple faces across video frames with re-identification.
 
     Uses dlib correlation trackers for frame-to-frame continuity and
-    face_recognition encodings for identity matching. Periodically merges
-    fragmented persons that represent the same individual.
+    face_recognition encodings for identity matching. Merge non-overlapping
+    fragments only once all measurements have been attached to the tracks.
     """
 
     def __init__(self, detect_interval: int = 10) -> None:
         self._detector = dlib.get_frontal_face_detector()
-        self._predictor = dlib.shape_predictor(_PREDICTOR_PATH)
+        # face_recognition already loads the identical 68-point dlib model.
+        self._predictor = face_recognition.api.pose_predictor_68_point
         self._persons: list[Person] = []
         self._tracked_faces: list[_TrackedFace] = []
         self._next_label_index: int = 0
         # Only re-detect faces every N frames (correlation tracker fills the gap)
         self._detect_interval: int = detect_interval
         self._frame_count: int = 0
+        self._previous_preview: np.ndarray | None = None
+        self.scene_changed = False
 
     def process_frame(
         self, frame: np.ndarray, timestamp: float
@@ -87,26 +76,26 @@ class FaceTracker:
             - all_landmarks has shape (68, 2) -- all dlib landmark points (for head pose)
         """
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-
+        # A cut can fall between detector passes. Check a small luminance
+        # preview before letting the correlation tracker carry a face across.
+        preview = cv2.resize(gray, (32, 24))
+        self.scene_changed = (
+            self._previous_preview is not None
+            and float(cv2.absdiff(preview, self._previous_preview).mean()) > 32
+        )
+        self._previous_preview = preview
         self._frame_count += 1
         is_detection_frame = (
-            self._frame_count % self._detect_interval == 1
+            (self._frame_count - 1) % self._detect_interval == 0
             or not self._tracked_faces
+            or self.scene_changed
         )
 
         if is_detection_frame:
             # Full detection + re-identification pass
-            output = self._detection_pass(gray, rgb_frame, frame, timestamp)
-        else:
-            # Correlation tracker update pass (fast)
-            output = self._tracking_pass(gray, frame, timestamp)
-
-        # Periodic person merge to reduce fragmentation
-        if self._frame_count % _MERGE_INTERVAL == 0:
-            self._merge_persons()
-
-        return output
+            rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            return self._detection_pass(gray, rgb_frame, frame, timestamp)
+        return self._tracking_pass(gray, frame, timestamp)
 
     def get_persons(self) -> list[Person]:
         """Return all tracked persons, with still-image detection."""
@@ -119,8 +108,9 @@ class FaceTracker:
                 std_y = float(np.std(centers[:, 1]))
                 # Real video: face moves at least a few pixels from breathing/micro-movements
                 # Still image: std < 1 pixel
-                if std_x < 1.0 and std_y < 1.0:
+                if std_x < 1.0 and std_y < 1.0 and not tf.person.blink_events:
                     tf.person.is_still_image = True
+        self._merge_persons()
         return list(self._persons)
 
     def reset(self) -> None:
@@ -129,6 +119,8 @@ class FaceTracker:
         self._tracked_faces.clear()
         self._next_label_index = 0
         self._frame_count = 0
+        self._previous_preview = None
+        self.scene_changed = False
 
     # ------------------------------------------------------------------
     # Detection pass: run dlib HOG detector, match/create persons
@@ -156,8 +148,7 @@ class FaceTracker:
             # Scale rects back to original size
             detected_rects = [
                 dlib.rectangle(
-                    int(r.left() / s), int(r.top() / s),
-                    int(r.right() / s), int(r.bottom() / s)
+                    int(r.left() / s), int(r.top() / s), int(r.right() / s), int(r.bottom() / s)
                 )
                 for r in small_rects
             ]
@@ -179,7 +170,8 @@ class FaceTracker:
                     tf.frames_since_inactive += 1
             # Discard trackers that exceeded the grace period
             self._tracked_faces = [
-                tf for tf in self._tracked_faces
+                tf
+                for tf in self._tracked_faces
                 if tf.active or tf.frames_since_inactive <= _INACTIVE_GRACE_FRAMES
             ]
             return []
@@ -215,87 +207,38 @@ class FaceTracker:
             crop_y2 = min(frame.shape[0], y_max + pad_y)
             face_crop = frame[crop_y1:crop_y2, crop_x1:crop_x2]
 
-            # Try to match to existing tracked face using spatial + encoding
-            best_tf_idx, needs_encoding = self._find_best_tracked_match(
-                rgb_frame, rect, cx, cy, x_min, y_min, x_max, y_max,
-                matched_tracked_indices,
-            )
-
-            if best_tf_idx is not None:
-                matched_tracked_indices.add(best_tf_idx)
-                tf = self._tracked_faces[best_tf_idx]
+            encoding = self._compute_encoding(rgb_frame, x_min, y_min, x_max, y_max)
+            index = self._find_best_tracked_match(encoding, cx, cy, matched_tracked_indices)
+            tracker = dlib.correlation_tracker()
+            tracker.start_track(rgb_frame, rect)
+            if index is None:
+                person = self._create_person(encoding, face_crop, timestamp)
+                index = len(self._tracked_faces)
+                tf = _TrackedFace(person, tracker, rect, (cx, cy), frames_visible=1)
+                self._tracked_faces.append(tf)
+            else:
+                tf = self._tracked_faces[index]
                 person = tf.person
-
-                # Restart correlation tracker on the new detection rect
-                tf.tracker = dlib.correlation_tracker()
-                tf.tracker.start_track(rgb_frame, rect)
+                tf.tracker = tracker
                 tf.last_rect = rect
                 tf.last_center = (cx, cy)
-                if len(tf.center_history) < 300:  # Cap at ~10s of history
+                if len(tf.center_history) < 300:
                     tf.center_history.append((cx, cy))
                 tf.active = True
                 tf.frames_since_inactive = 0
                 tf.frames_visible += 1
-
-                # Re-compute encoding periodically
                 tf.frames_since_encoding += 1
-                if tf.frames_since_encoding >= _ENCODING_RECOMPUTE_INTERVAL:
-                    encoding = self._compute_encoding(rgb_frame, x_min, y_min, x_max, y_max)
-                    if encoding is not None:
-                        person.face_encoding = encoding
+                if encoding is not None and (
+                    person.face_encoding is None
+                    or tf.frames_since_encoding >= _ENCODING_RECOMPUTE_INTERVAL
+                ):
+                    person.face_encoding = encoding
                     tf.frames_since_encoding = 0
 
                 self._update_person_timing(person, timestamp)
                 person.face_thumbnail = self._make_thumbnail(face_crop)
-
-                output.append((person, eye_landmarks, all_landmarks))
-            else:
-                # Before creating a new person, check inactive trackers
-                # within grace period for a possible reactivation match
-                reactivated_tf = self._find_inactive_match(
-                    rgb_frame, cx, cy, x_min, y_min, x_max, y_max,
-                    matched_tracked_indices,
-                )
-
-                if reactivated_tf is not None:
-                    idx = self._tracked_faces.index(reactivated_tf)
-                    matched_tracked_indices.add(idx)
-                    person = reactivated_tf.person
-
-                    # Restart correlation tracker
-                    reactivated_tf.tracker = dlib.correlation_tracker()
-                    reactivated_tf.tracker.start_track(rgb_frame, rect)
-                    reactivated_tf.last_rect = rect
-                    reactivated_tf.last_center = (cx, cy)
-                    reactivated_tf.active = True
-                    reactivated_tf.frames_since_inactive = 0
-                    reactivated_tf.frames_visible += 1
-
-                    self._update_person_timing(person, timestamp)
-                    person.face_thumbnail = self._make_thumbnail(face_crop)
-
-                    output.append((person, eye_landmarks, all_landmarks))
-                else:
-                    # No match -- create new person with encoding
-                    encoding = self._compute_encoding(rgb_frame, x_min, y_min, x_max, y_max)
-                    person = self._create_person(encoding, face_crop, timestamp)
-
-                    # Start a new correlation tracker
-                    tracker = dlib.correlation_tracker()
-                    tracker.start_track(rgb_frame, rect)
-
-                    tf = _TrackedFace(
-                        person=person,
-                        tracker=tracker,
-                        last_rect=rect,
-                        last_center=(cx, cy),
-                        frames_since_encoding=0,
-                        frames_visible=1,
-                        active=True,
-                    )
-                    self._tracked_faces.append(tf)
-
-                    output.append((person, eye_landmarks, all_landmarks))
+            matched_tracked_indices.add(index)
+            output.append((person, eye_landmarks, all_landmarks))
 
         # Mark unmatched active trackers as inactive; tick inactive counters
         for i, tf in enumerate(self._tracked_faces):
@@ -308,7 +251,8 @@ class FaceTracker:
 
         # Discard trackers that exceeded the grace period
         self._tracked_faces = [
-            tf for tf in self._tracked_faces
+            tf
+            for tf in self._tracked_faces
             if tf.active or tf.frames_since_inactive <= _INACTIVE_GRACE_FRAMES
         ]
 
@@ -400,130 +344,33 @@ class FaceTracker:
 
     def _find_best_tracked_match(
         self,
-        rgb_frame: np.ndarray,
-        rect: dlib.rectangle,
+        encoding: np.ndarray | None,
         cx: float,
         cy: float,
-        x_min: int,
-        y_min: int,
-        x_max: int,
-        y_max: int,
         already_matched: set[int],
-    ) -> tuple[Optional[int], bool]:
-        """Find the best existing tracked face for a detected rectangle.
-
-        Returns (index into _tracked_faces or None, whether encoding was needed).
-        Uses weighted score of encoding distance and spatial proximity.
-        """
-        if not self._tracked_faces:
-            return None, True
-
-        best_idx: Optional[int] = None
-        best_score = float("inf")
-        encoding: Optional[np.ndarray] = None
-        computed_encoding = False
-
-        for i, tf in enumerate(self._tracked_faces):
-            if i in already_matched:
+    ) -> int | None:
+        """Use position to rank plausible matches, never to override a mismatch."""
+        best_idx = None
+        best_score = _WEIGHTED_MATCH_THRESHOLD
+        for index, tf in enumerate(self._tracked_faces):
+            if index in already_matched or tf.frames_since_inactive > _INACTIVE_GRACE_FRAMES:
                 continue
-
-            person = tf.person
-
-            # Spatial distance (always available)
-            spatial_dist = np.sqrt(
-                (cx - tf.last_center[0]) ** 2 + (cy - tf.last_center[1]) ** 2
-            )
-            spatial_normalized = min(spatial_dist / _MAX_SPATIAL_DISTANCE, 1.0)
-
-            # If person has no encoding, use spatial only
-            if person.face_encoding is None:
-                score = spatial_normalized
-                if score < best_score and score < _WEIGHTED_MATCH_THRESHOLD:
-                    best_score = score
-                    best_idx = i
-                continue
-
-            # Compute encoding lazily (only once per detection)
-            if not computed_encoding:
-                encoding = self._compute_encoding(rgb_frame, x_min, y_min, x_max, y_max)
-                computed_encoding = True
-
-            if encoding is not None:
-                enc_dist = float(
-                    face_recognition.face_distance([person.face_encoding], encoding)[0]
-                )
-                # Weighted combined score
-                score = enc_dist * _ENCODING_WEIGHT + spatial_normalized * _SPATIAL_WEIGHT
-
-                if score < best_score and score < _WEIGHTED_MATCH_THRESHOLD:
-                    best_score = score
-                    best_idx = i
+            distance = np.hypot(cx - tf.last_center[0], cy - tf.last_center[1])
+            spatial = min(distance / _MAX_SPATIAL_DISTANCE, 1.0)
+            previous = tf.person.face_encoding
+            if previous is not None and encoding is not None:
+                difference = float(np.linalg.norm(previous - encoding))
+                if difference >= FACE_MATCH_TOLERANCE:
+                    continue
+                score = difference * _ENCODING_WEIGHT + spatial * _SPATIAL_WEIGHT
+            elif tf.active and not self.scene_changed:
+                score = spatial
             else:
-                # No encoding available, fall back to spatial only
-                score = spatial_normalized
-                if score < best_score and score < _WEIGHTED_MATCH_THRESHOLD:
-                    best_score = score
-                    best_idx = i
-
-        return best_idx, computed_encoding
-
-    # ------------------------------------------------------------------
-    # Inactive tracker reactivation
-    # ------------------------------------------------------------------
-
-    def _find_inactive_match(
-        self,
-        rgb_frame: np.ndarray,
-        cx: float,
-        cy: float,
-        x_min: int,
-        y_min: int,
-        x_max: int,
-        y_max: int,
-        already_matched: set[int],
-    ) -> Optional[_TrackedFace]:
-        """Check inactive trackers within grace period for a nearby match.
-
-        Returns the best matching inactive _TrackedFace, or None.
-        """
-        best_tf: Optional[_TrackedFace] = None
-        best_score = float("inf")
-        encoding: Optional[np.ndarray] = None
-        computed_encoding = False
-
-        for i, tf in enumerate(self._tracked_faces):
-            if i in already_matched or tf.active:
                 continue
-            if tf.frames_since_inactive > _INACTIVE_GRACE_FRAMES:
-                continue
-
-            person = tf.person
-
-            spatial_dist = np.sqrt(
-                (cx - tf.last_center[0]) ** 2 + (cy - tf.last_center[1]) ** 2
-            )
-            spatial_normalized = min(spatial_dist / _MAX_SPATIAL_DISTANCE, 1.0)
-
-            if person.face_encoding is None:
-                score = spatial_normalized
-            else:
-                if not computed_encoding:
-                    encoding = self._compute_encoding(rgb_frame, x_min, y_min, x_max, y_max)
-                    computed_encoding = True
-
-                if encoding is not None:
-                    enc_dist = float(
-                        face_recognition.face_distance([person.face_encoding], encoding)[0]
-                    )
-                    score = enc_dist * _ENCODING_WEIGHT + spatial_normalized * _SPATIAL_WEIGHT
-                else:
-                    score = spatial_normalized
-
-            if score < best_score and score < _WEIGHTED_MATCH_THRESHOLD:
+            if score < best_score:
                 best_score = score
-                best_tf = tf
-
-        return best_tf
+                best_idx = index
+        return best_idx
 
     # ------------------------------------------------------------------
     # Person merge: combine fragmented identities
@@ -557,10 +404,17 @@ class FaceTracker:
                 dist = float(
                     face_recognition.face_distance([pi.face_encoding], pj.face_encoding)[0]
                 )
-                if dist < _MERGE_ENCODING_THRESHOLD:
+                if dist < FACE_MATCH_TOLERANCE and (
+                    pi.last_seen_at < pj.first_seen_at or pj.last_seen_at < pi.first_seen_at
+                ):
                     # Merge pj into pi
+                    for event in pj.blink_events:
+                        event.person_id = pi.id
                     pi.blink_events.extend(pj.blink_events)
                     pi.blink_events.sort(key=lambda e: e.timestamp)
+                    pi.samples.extend(pj.samples)
+                    pi.samples.sort(key=lambda sample: sample.frame)
+                    pi.is_still_image = pi.is_still_image and pj.is_still_image
                     pi.first_seen_at = min(pi.first_seen_at, pj.first_seen_at)
                     pi.last_seen_at = max(pi.last_seen_at, pj.last_seen_at)
                     pi.total_visible_duration += pj.total_visible_duration
@@ -573,9 +427,7 @@ class FaceTracker:
                             tf.person = pi
 
         if merged_away:
-            self._persons = [
-                p for i, p in enumerate(self._persons) if i not in merged_away
-            ]
+            self._persons = [p for i, p in enumerate(self._persons) if i not in merged_away]
 
     # ------------------------------------------------------------------
     # Helpers
@@ -634,13 +486,8 @@ class FaceTracker:
         person.last_seen_at = timestamp
 
     @staticmethod
-    @staticmethod
     def _make_thumbnail(face_crop: np.ndarray) -> np.ndarray:
         """Resize face crop to 128x128 thumbnail with padding."""
         if face_crop.size == 0:
             return np.zeros((128, 128, 3), dtype=np.uint8)
-        h, w = face_crop.shape[:2]
-        # Add 30% padding around the face for a nicer portrait crop
-        pad_x, pad_y = int(w * 0.3), int(h * 0.3)
-        # We can't pad beyond what was cropped, so just resize what we have
         return cv2.resize(face_crop, (128, 128), interpolation=cv2.INTER_AREA)

@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import hashlib
 import logging
-import os
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 import cv2
 import numpy as np
+
+if TYPE_CHECKING:
+    import torch
 
 logger = logging.getLogger(__name__)
 
@@ -191,7 +193,6 @@ def _build_resnet18_blink_model():
             )
 
         def forward(self, left_eye, right_eye):
-            import torch
             left_x = self.left_features(left_eye)
             left_x = torch.flatten(left_x, 1)
             right_x = self.right_features(right_eye)

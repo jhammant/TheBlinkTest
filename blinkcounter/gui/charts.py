@@ -1,218 +1,190 @@
-"""Matplotlib charts embedded in PyQt6 for blink rate visualization."""
+"""Scrubbable eye-openness signal and local event markers."""
 
 from __future__ import annotations
 
-from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
-from matplotlib.figure import Figure
-from PyQt6.QtWidgets import QVBoxLayout, QWidget
+from bisect import bisect_left
+from math import ceil
 
-from blinkcounter.constants import (
-    CLASSIFICATION_LOW_MAX,
-    CLASSIFICATION_NORMAL_MAX,
-    CLASSIFICATION_VERY_LOW_MAX,
-    COLOR_HIGH,
-    COLOR_LOW,
-    COLOR_NORMAL,
-    COLOR_VERY_LOW,
-)
-from blinkcounter.core.models import BlinkClassification, MatchedPerson, Person
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PyQt6.QtWidgets import QWidget
+
+from blinkcounter.core.review import ReviewItem, ReviewTrack
+from blinkcounter.gui.theme import BLUE, LINE, MUTED, RED, clock_text, set_font
 
 
-def _color_for_classification(classification: BlinkClassification) -> str:
-    """Return a matplotlib-compatible color string for a classification."""
-    color_map = {
-        BlinkClassification.VERY_LOW: COLOR_VERY_LOW,
-        BlinkClassification.LOW: COLOR_LOW,
-        BlinkClassification.NORMAL: COLOR_NORMAL,
-        BlinkClassification.HIGH: COLOR_HIGH,
-    }
-    r, g, b = color_map.get(classification, COLOR_NORMAL)
-    return f"#{r:02x}{g:02x}{b:02x}"
+class Timeline(QWidget):
+    """Cache the waveform so playback only needs to move a playhead."""
 
+    seek = pyqtSignal(int)
 
-def _color_for_rate(rate: float) -> str:
-    """Return a matplotlib color string for a given blink rate."""
-    return _color_for_classification(BlinkClassification.from_rate(rate))
+    def __init__(self) -> None:
+        super().__init__()
+        self.track: ReviewTrack | None = None
+        self.selected: ReviewItem | None = None
+        self.frame = 0
+        self.start = 0.0
+        self.end = 1.0
+        self.zoomed = False
+        self._cache: QPixmap | None = None
+        self.setMinimumHeight(106)
+        self.setMaximumHeight(165)
+        self.setCursor(Qt.CursorShape.CrossCursor)
+        self.setAccessibleName("Eye openness over time")
+        self.setToolTip("Click or drag to seek. Higher values mean the eyelids are farther apart.")
 
+    def set_track(self, track: ReviewTrack | None) -> None:
+        self.track = track
+        self.start = 0.0
+        self.end = max(track.video.duration_seconds, 0.01) if track else 1.0
+        self.set_frame(0, center=True)
 
-class BlinkRateBarChart(QWidget):
-    """Horizontal bar chart comparing blink rates across persons."""
+    def set_zoomed(self, zoomed: bool) -> None:
+        self.zoomed = zoomed
+        self.set_frame(self.frame, center=True)
 
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.figure = Figure(figsize=(6, 3), dpi=100)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
+    def invalidate(self) -> None:
+        self._cache = None
+        self.update()
 
-    def set_data(self, persons: list[Person] | list[MatchedPerson]) -> None:
-        """Set chart data from a list of Person or MatchedPerson objects."""
-        self.figure.clear()
-        ax = self.figure.add_subplot(111)
+    def set_frame(self, frame: int, center: bool = False) -> None:
+        self.frame = frame
+        if self.track:
+            duration = self.track.video.duration_seconds
+            time = frame / self.track.video.fps
+            if center or time < self.start or time >= self.end:
+                span = min(duration, 6) if self.zoomed else duration
+                self.start = min(max(time - span / 2, 0), duration - span)
+                self.end = self.start + span
+                self.invalidate()
+        self.update()
 
-        if not persons:
-            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-            self.canvas.draw()
+    def _x(self, time: float) -> float:
+        return 28 + (self.width() - 56) * (time - self.start) / (self.end - self.start)
+
+    def resizeEvent(self, event) -> None:
+        self.invalidate()
+
+    def paintEvent(self, event) -> None:
+        if not self.track:
             return
+        if self._cache is None:
+            ratio = self.devicePixelRatioF()
+            self._cache = QPixmap(round(self.width() * ratio), round(self.height() * ratio))
+            self._cache.setDevicePixelRatio(ratio)
+            self._cache.fill(Qt.GlobalColor.transparent)
+            drawing = QPainter(self._cache)
+            drawing.setRenderHint(QPainter.RenderHint.Antialiasing)
+            self._draw_signal(drawing)
+            drawing.end()
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, self._cache)
+        x = self._x(self.frame / self.track.video.fps)
+        painter.setPen(QPen(QColor("#152B54"), 1.6))
+        painter.drawLine(QPointF(x, 3), QPointF(x, self.height() - 25))
+        painter.setBrush(QColor("#152B54"))
+        painter.drawEllipse(QPointF(x, 7), 3.5, 3.5)
+        painter.end()
 
-        labels: list[str] = []
-        rates: list[float] = []
-        colors: list[str] = []
+    def _draw_signal(self, painter: QPainter) -> None:
+        track = self.track
+        fps = track.video.fps
+        bottom = self.height() - 26
+        left = 28
+        width = self.width() - left * 2
+        ticks = max(2, min(8, width // 100))
+        set_font(painter, 11)
+        for i in range(ticks + 1):
+            t = self.start + i * (self.end - self.start) / ticks
+            x = self._x(t)
+            painter.setPen(QColor(LINE))
+            painter.drawLine(QPointF(x, 18), QPointF(x, bottom))
+            painter.setPen(QColor(MUTED))
+            time = clock_text(t, False) if self.end - self.start >= ticks else f"{t:.2f}s"
+            painter.drawText(QRectF(x - 28, bottom + 4, 56, 20), Qt.AlignmentFlag.AlignCenter, time)
+        painter.setPen(QColor(LINE))
+        painter.drawLine(left, bottom, left + width, bottom)
 
-        for p in persons:
-            if isinstance(p, MatchedPerson):
-                labels.append(p.label)
-                rate = p.average_blinks_per_minute
-            else:
-                labels.append(p.label)
-                rate = p.blinks_per_minute
-            rates.append(rate)
-            colors.append(_color_for_rate(rate))
+        samples = track.person.samples
+        lo = bisect_left(samples, self.start * fps, key=lambda s: s.frame)
+        hi = bisect_left(samples, self.end * fps, key=lambda s: s.frame)
+        gradient = QLinearGradient(0, 16, 0, bottom)
+        gradient.setColorAt(0, QColor(74, 130, 244, 55))
+        gradient.setColorAt(1, QColor(74, 130, 244, 6))
+        # Keep the lowest and highest point per pixel. Averages erase short blinks.
+        path = QPainterPath()
+        first = last = None
+        previous = -2
+        bucket = []
 
-        y_pos = range(len(labels))
-        ax.barh(y_pos, rates, color=colors, height=0.6, zorder=3)
+        def flush() -> None:
+            nonlocal first, last
+            if not bucket:
+                return
+            low = min(bucket, key=lambda s: s.ear)
+            high = max(bucket, key=lambda s: s.ear)
+            for sample in sorted((low, high), key=lambda s: s.frame):
+                x = self._x(sample.frame / fps)
+                y = bottom - min(1, sample.ear / 0.45) * (bottom - 16)
+                if first is None:
+                    first = x
+                    path.moveTo(x, y)
+                else:
+                    path.lineTo(x, y)
+                last = x
+            bucket.clear()
 
-        # Normal range band
-        ax.axvspan(
-            CLASSIFICATION_LOW_MAX, CLASSIFICATION_NORMAL_MAX,
-            alpha=0.15, color="#28a745", zorder=1, label="Normal range (15-20)",
+        def finish_run() -> None:
+            nonlocal first
+            flush()
+            if first is None:
+                return
+            painter.setPen(QPen(QColor(BLUE), 1.6))
+            painter.drawPath(path)
+            path.lineTo(last, bottom)
+            path.lineTo(first, bottom)
+            painter.fillPath(path, gradient)
+            path.clear()
+            first = None
+
+        pixel = -1
+        for i in range(lo, hi):
+            sample = samples[i]
+            if sample.frame != previous + 1 or not sample.usable:
+                finish_run()
+            previous = sample.frame
+            x = int(self._x(sample.frame / fps))
+            if sample.usable:
+                if x != pixel:
+                    flush()
+                    pixel = x
+                bucket.append(sample)
+        finish_run()
+        for item in track.items:
+            if self.start <= item.event.peak <= self.end:
+                x = self._x(item.event.peak)
+                color = QColor("#008975" if item.counted else RED)
+                painter.setPen(Qt.PenStyle.NoPen)
+                painter.setBrush(color)
+                painter.drawRoundedRect(QRectF(x - 2, 2, 4, 10), 2, 2)
+                if item is self.selected:
+                    painter.setPen(QPen(color, 1.2))
+                    painter.setBrush(Qt.BrushStyle.NoBrush)
+                    painter.drawEllipse(QPointF(x, 7), 6, 6)
+
+    def _scrub(self, x: float) -> None:
+        if not self.track:
+            return
+        fraction = max(0, min(1, (x - 28) / (self.width() - 56)))
+        t = self.start + fraction * (self.end - self.start)
+        self.seek.emit(
+            min(ceil(self.end * self.track.video.fps) - 1, round(t * self.track.video.fps))
         )
 
-        ax.set_yticks(list(y_pos))
-        ax.set_yticklabels(labels)
-        ax.set_xlabel("Blinks per Minute")
-        ax.set_title("Blink Rate Comparison")
-        ax.legend(loc="lower right", fontsize=8)
-        ax.grid(axis="x", alpha=0.3, zorder=0)
+    def mousePressEvent(self, event) -> None:
+        if event.button() == Qt.MouseButton.LeftButton:
+            self._scrub(event.position().x())
 
-        self.figure.tight_layout()
-        self.canvas.draw()
-
-
-class BlinkTimelineChart(QWidget):
-    """Scatter plot showing blink events over time per person."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.figure = Figure(figsize=(8, 3), dpi=100)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
-
-    def set_data(self, persons: list[Person]) -> None:
-        """Set chart data from a list of Person objects."""
-        self.figure.clear()
-        ax = self.figure.add_subplot(111)
-
-        if not persons:
-            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-            self.canvas.draw()
-            return
-
-        default_colors = [
-            "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728",
-            "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
-            "#bcbd22", "#17becf",
-        ]
-
-        labels: list[str] = []
-        for i, person in enumerate(persons):
-            labels.append(person.label)
-            timestamps = [evt.timestamp for evt in person.blink_events]
-            y_vals = [i] * len(timestamps)
-            color = default_colors[i % len(default_colors)]
-            ax.scatter(
-                timestamps, y_vals, label=person.label,
-                color=color, alpha=0.7, s=30, zorder=3,
-            )
-
-        ax.set_yticks(list(range(len(labels))))
-        ax.set_yticklabels(labels)
-        ax.set_xlabel("Time (seconds)")
-        ax.set_title("Blink Timeline")
-        if len(labels) <= 8:
-            ax.legend(loc="upper right", fontsize=8)
-        ax.grid(axis="x", alpha=0.3, zorder=0)
-
-        self.figure.tight_layout()
-        self.canvas.draw()
-
-
-class BatchBarChart(QWidget):
-    """Grouped horizontal bar chart for batch results showing per-video rates."""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        super().__init__(parent)
-        self.figure = Figure(figsize=(8, 4), dpi=100)
-        self.canvas = FigureCanvasQTAgg(self.figure)
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.addWidget(self.canvas)
-
-    def set_data(self, matched_persons: list[MatchedPerson]) -> None:
-        """Set chart data from matched persons across videos."""
-        self.figure.clear()
-        ax = self.figure.add_subplot(111)
-
-        if not matched_persons:
-            ax.text(0.5, 0.5, "No data", ha="center", va="center", transform=ax.transAxes)
-            self.canvas.draw()
-            return
-
-        # Collect all unique video sources
-        all_videos: list[str] = []
-        for mp in matched_persons:
-            for vid in mp.per_video_rates:
-                if vid not in all_videos:
-                    all_videos.append(vid)
-
-        bar_colors = [
-            "#1f77b4", "#ff7f0e", "#2ca02c", "#d62728",
-            "#9467bd", "#8c564b", "#e377c2", "#7f7f7f",
-        ]
-
-        num_persons = len(matched_persons)
-        num_bars_per_group = len(all_videos) + 1  # +1 for average
-        bar_height = 0.8 / num_bars_per_group
-
-        person_labels = [mp.label for mp in matched_persons]
-
-        for v_idx, video_src in enumerate(all_videos):
-            # Shorten the label for display
-            short_label = video_src.split("/")[-1][:30] if "/" in video_src else video_src[:30]
-            y_positions = []
-            widths = []
-            for p_idx, mp in enumerate(matched_persons):
-                y_positions.append(p_idx + v_idx * bar_height - 0.4 + bar_height / 2)
-                widths.append(mp.per_video_rates.get(video_src, 0.0))
-            color = bar_colors[v_idx % len(bar_colors)]
-            ax.barh(y_positions, widths, height=bar_height, label=short_label, color=color, zorder=3)
-
-        # Average bars
-        avg_y = []
-        avg_w = []
-        for p_idx, mp in enumerate(matched_persons):
-            avg_y.append(p_idx + len(all_videos) * bar_height - 0.4 + bar_height / 2)
-            avg_w.append(mp.average_blinks_per_minute)
-        ax.barh(
-            avg_y, avg_w, height=bar_height,
-            label="Average", color="#333333", zorder=3, alpha=0.8,
-        )
-
-        # Normal range band
-        ax.axvspan(
-            CLASSIFICATION_LOW_MAX, CLASSIFICATION_NORMAL_MAX,
-            alpha=0.15, color="#28a745", zorder=1, label="Normal (15-20)",
-        )
-
-        ax.set_yticks(list(range(num_persons)))
-        ax.set_yticklabels(person_labels)
-        ax.set_xlabel("Blinks per Minute")
-        ax.set_title("Batch Blink Rate Comparison")
-        ax.legend(loc="lower right", fontsize=7)
-        ax.grid(axis="x", alpha=0.3, zorder=0)
-
-        self.figure.tight_layout()
-        self.canvas.draw()
+    def mouseMoveEvent(self, event) -> None:
+        if event.buttons() & Qt.MouseButton.LeftButton:
+            self._scrub(event.position().x())

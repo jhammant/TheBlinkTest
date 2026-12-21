@@ -7,7 +7,6 @@ from blinkcounter.constants import (
     CONSECUTIVE_FRAMES_FOR_BLINK,
     EAR_BLINK_THRESHOLD,
     MAX_BLINK_DURATION_MS,
-    MIN_BLINK_DURATION_MS,
 )
 from blinkcounter.core.blink_detector import BlinkStateMachine, calculate_ear
 from blinkcounter.core.models import EyeState

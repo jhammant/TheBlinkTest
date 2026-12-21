@@ -12,10 +12,6 @@ Usage:
 """
 
 import argparse
-import json
-import os
-import sys
-from collections import deque
 from pathlib import Path
 
 import cv2
@@ -85,7 +81,6 @@ def extract_ear_sequences_from_video(
     predictor = dlib.shape_predictor(predictor_path)
 
     cap = cv2.VideoCapture(video_path)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
 
     # Extract EAR for every frame
     all_ears = []
@@ -178,7 +173,7 @@ def main():
     for f in sorted(ann_dir.glob("*_blink_groundtruth.txt")):
         subject = f.stem.replace("_blink_groundtruth", "")
         with open(f) as fh:
-            frames = [int(l.strip()) for l in fh if l.strip().isdigit()]
+            frames = [int(line.strip()) for line in fh if line.strip().isdigit()]
         annotations[subject] = frames
 
     # Find subjects with videos
@@ -230,7 +225,7 @@ def main():
     # Weighted sampler for imbalanced data
     n_pos = train_dataset.num_positive
     n_neg = train_dataset.num_negative
-    weights = [1.0 / n_neg if l == 0 else 1.0 / n_pos for l in train_labels]
+    weights = [1.0 / n_neg if label == 0 else 1.0 / n_pos for label in train_labels]
     sampler = WeightedRandomSampler(weights, len(weights))
 
     train_loader = DataLoader(train_dataset, batch_size=args.batch_size, sampler=sampler, num_workers=0)

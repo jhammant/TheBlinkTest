@@ -17,13 +17,13 @@ from typing import Optional
 import cv2
 import numpy as np
 
-from blinkcounter.core.models import AnalysisResult, BlinkClassification, Person
+from blinkcounter.constants import FACE_MATCH_TOLERANCE
+from blinkcounter.core.models import AnalysisResult, BlinkClassification
 from blinkcounter.core.video_analyzer import VideoAnalyzer
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_TRIM_SECONDS = 180  # 3 minutes
-FACE_MATCH_TOLERANCE = 0.7
 
 
 def trim_video(video_path: str, max_seconds: float) -> str:

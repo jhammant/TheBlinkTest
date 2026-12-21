@@ -20,7 +20,6 @@ import json
 import os
 import random
 import statistics
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -108,7 +107,7 @@ def search_youtube(query: str, max_results: int = 3) -> list[dict]:
                         "duration": entry.get("duration", 0),
                     })
             return videos[:max_results]
-    except Exception as e:
+    except Exception:
         return []
 
 
@@ -190,12 +189,18 @@ def generate_report(results: list[dict], output_path: Path) -> None:
     # Distribution buckets
     buckets = {"<10": 0, "10-15": 0, "15-20": 0, "20-25": 0, "25-30": 0, ">30": 0}
     for r in rates:
-        if r < 10: buckets["<10"] += 1
-        elif r < 15: buckets["10-15"] += 1
-        elif r < 20: buckets["15-20"] += 1
-        elif r < 25: buckets["20-25"] += 1
-        elif r < 30: buckets["25-30"] += 1
-        else: buckets[">30"] += 1
+        if r < 10:
+            buckets["<10"] += 1
+        elif r < 15:
+            buckets["10-15"] += 1
+        elif r < 20:
+            buckets["15-20"] += 1
+        elif r < 25:
+            buckets["20-25"] += 1
+        elif r < 30:
+            buckets["25-30"] += 1
+        else:
+            buckets[">30"] += 1
 
     lines = [
         "# Population Blink Rate Study",
@@ -229,7 +234,7 @@ def generate_report(results: list[dict], output_path: Path) -> None:
         "",
         f"- Sample size: {len(rates)} individuals",
         f"- {buckets['<10']} individuals ({buckets['<10']/len(rates)*100:.1f}%) showed Very Low blink rates (<10/min)",
-        f"- Expected psychopathy prevalence in population: 1-3% (Hare, 2003)",
+        "- Expected psychopathy prevalence in population: 1-3% (Hare, 2003)",
         f"- {'**Match**' if 0.5 <= buckets['<10']/len(rates)*100 <= 5 else '**Mismatch**'}: "
         f"Our Very Low rate of {buckets['<10']/len(rates)*100:.1f}% {'is' if 0.5 <= buckets['<10']/len(rates)*100 <= 5 else 'is not'} "
         f"consistent with expected psychopathy prevalence",
@@ -274,7 +279,7 @@ def main():
     successful = len([r for r in all_results if r.get("bpm") is not None])
 
     print(f"\n{'='*60}")
-    print(f"  POPULATION BLINK RATE STUDY")
+    print("  POPULATION BLINK RATE STUDY")
     print(f"  Target: {args.target} subjects")
     print(f"  Current: {successful} successful analyses")
     print(f"{'='*60}\n")

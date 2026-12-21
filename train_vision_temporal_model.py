@@ -16,8 +16,6 @@ Usage:
 
 import argparse
 import math
-import os
-from collections import deque
 from pathlib import Path
 
 import cv2
@@ -198,7 +196,7 @@ def main():
     for f in sorted(ann_dir.glob("*_blink_groundtruth.txt")):
         subject = f.stem.replace("_blink_groundtruth", "")
         with open(f) as fh:
-            frames = [int(l.strip()) for l in fh if l.strip().isdigit()]
+            frames = [int(line.strip()) for line in fh if line.strip().isdigit()]
         annotations[subject] = frames
 
     subjects = [(s, str(vid_dir / s / "vid.avi"), f)
@@ -243,7 +241,7 @@ def main():
     print(f"\nTrain: {len(train_ds)} ({n_pos} pos, {n_neg} neg)")
     print(f"Val: {len(val_ds)} ({val_ds.num_positive} pos)")
 
-    weights = [1.0 / n_neg if l == 0 else 1.0 / n_pos for l in train_labels]
+    weights = [1.0 / n_neg if label == 0 else 1.0 / n_pos for label in train_labels]
     sampler = WeightedRandomSampler(weights, len(weights))
     train_loader = DataLoader(train_ds, batch_size=args.batch_size, sampler=sampler, num_workers=0)
     val_loader = DataLoader(val_ds, batch_size=args.batch_size, shuffle=False, num_workers=0)

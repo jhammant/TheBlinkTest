@@ -13,11 +13,8 @@ Usage:
 
 import argparse
 import json
-import re
-import sys
+import math
 from pathlib import Path
-
-import numpy as np
 
 
 def load_ubfc_annotations(annotation_dir: str) -> dict[str, list[int]]:
@@ -142,7 +139,9 @@ def match_blinks(
     ground_truth_timestamps: list[float],
     tolerance_seconds: float = 0.5,
 ) -> dict:
-    """Match detected blinks to ground truth within tolerance window."""
+    """Match each detection onset to the nearest unused annotated center."""
+    if not math.isfinite(tolerance_seconds) or tolerance_seconds < 0:
+        raise ValueError("Tolerance must be a finite, non-negative number of seconds.")
     gt_matched = set()
     det_matched = set()
 
@@ -170,63 +169,69 @@ def match_blinks(
     f1 = 2 * precision * recall / (precision + recall) if (precision + recall) > 0 else 0.0
 
     return {
-        "tp": tp, "fp": fp, "fn": fn,
-        "precision": precision, "recall": recall, "f1": f1,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
         "gt_count": len(ground_truth_timestamps),
         "det_count": len(detected_timestamps),
     }
 
 
-def analyze_subject(video_path: str, gt_frames: list[int], fps: float = 30.0, tolerance: float = 0.5, use_cnn: bool = False) -> dict:
+def analyze_subject(
+    video_path: str, gt_frames: list[int], tolerance: float = 0.5, use_cnn: bool = False
+) -> dict:
     """Run blink detection on a video and compare against ground truth."""
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
     analyzer = VideoAnalyzer(use_cnn=use_cnn)
     result = analyzer.analyze(video_path, lambda v, m="": None)
 
-    if not result.persons:
-        return {"error": "No faces detected", "gt_count": len(gt_frames)}
-
-    main = max(result.persons, key=lambda p: p.total_visible_duration)
-    detected_timestamps = [e.timestamp for e in main.blink_events]
-    gt_timestamps = [f / fps for f in gt_frames]
+    main = max(result.persons, key=lambda p: p.total_visible_duration, default=None)
+    detected_timestamps = [e.timestamp for e in main.blink_events] if main else []
+    gt_timestamps = [f / result.fps for f in gt_frames]
 
     metrics = match_blinks(detected_timestamps, gt_timestamps, tolerance)
-    metrics["bpm_detected"] = main.blinks_per_minute
-    metrics["visible_seconds"] = main.total_visible_duration
+    metrics["fps"] = result.fps
+    metrics["frames_processed"] = result.frames_processed
+    metrics["bpm_detected"] = main.blinks_per_minute if main else None
+    metrics["visible_seconds"] = main.total_visible_duration if main else 0.0
+    metrics["analyzable_seconds"] = main.analyzable_duration if main else 0.0
     return metrics
 
 
-def run_dataset(name: str, subjects: list[tuple[str, str, list[int]]], fps: float, tolerance: float, use_cnn: bool = False) -> dict:
+def run_dataset(
+    name: str, subjects: list[tuple[str, str, list[int]]], tolerance: float, use_cnn: bool = False
+) -> dict:
     """Run validation on a dataset and return aggregate metrics."""
     if not subjects:
         print(f"\n  {name}: No data found, skipping.\n")
         return {}
 
     total_gt = sum(len(gt) for _, _, gt in subjects)
-    print(f"\n{'='*70}")
+    print(f"\n{'=' * 70}")
     print(f"  {name}: {len(subjects)} videos, {total_gt} ground truth blinks")
-    print(f"  FPS: {fps}, Tolerance: ±{tolerance}s")
-    print(f"{'='*70}\n")
+    print(f"  Source frame rate, onset tolerance ±{tolerance}s")
+    print(f"{'=' * 70}\n")
 
     total_tp = total_fp = total_fn = 0
     all_metrics = []
 
     for subject_name, video_path, gt_frames in subjects:
         print(f"  {subject_name}: {len(gt_frames)} GT blinks...", end=" ", flush=True)
-        metrics = analyze_subject(video_path, gt_frames, fps, tolerance, use_cnn=use_cnn)
-
-        if "error" in metrics:
-            print(f"ERROR: {metrics['error']}")
-            continue
-
+        metrics = analyze_subject(video_path, gt_frames, tolerance, use_cnn=use_cnn)
+        metrics["name"] = subject_name
         all_metrics.append(metrics)
         total_tp += metrics["tp"]
         total_fp += metrics["fp"]
         total_fn += metrics["fn"]
 
-        print(f"det={metrics['det_count']} TP={metrics['tp']} FP={metrics['fp']} FN={metrics['fn']} "
-              f"P={metrics['precision']:.2f} R={metrics['recall']:.2f} F1={metrics['f1']:.2f}")
+        print(
+            f"det={metrics['det_count']} TP={metrics['tp']} FP={metrics['fp']} FN={metrics['fn']} "
+            f"P={metrics['precision']:.2f} R={metrics['recall']:.2f} F1={metrics['f1']:.2f}"
+        )
 
     if all_metrics:
         p = total_tp / (total_tp + total_fp) if (total_tp + total_fp) > 0 else 0
@@ -236,36 +241,60 @@ def run_dataset(name: str, subjects: list[tuple[str, str, list[int]]], fps: floa
         print(f"\n  {name} TOTALS: TP={total_tp} FP={total_fp} FN={total_fn}")
         print(f"  Precision={p:.3f} Recall={r:.3f} F1={f1:.3f}")
 
-        return {"tp": total_tp, "fp": total_fp, "fn": total_fn, "precision": p, "recall": r, "f1": f1,
-                "subjects": len(all_metrics), "per_subject": all_metrics}
+        return {
+            "tp": total_tp,
+            "fp": total_fp,
+            "fn": total_fn,
+            "precision": p,
+            "recall": r,
+            "f1": f1,
+            "tolerance_seconds": tolerance,
+            "use_cnn": use_cnn,
+            "subjects": len(all_metrics),
+            "per_subject": all_metrics,
+        }
 
     return {}
 
 
 def main():
     parser = argparse.ArgumentParser(description="Multi-dataset blink detection validation")
-    parser.add_argument("--dataset", default="all", choices=["all", "ubfc", "eyeblink8", "talking_face"],
-                        help="Which dataset to validate against")
+    parser.add_argument(
+        "--dataset",
+        default="all",
+        choices=["all", "ubfc", "eyeblink8", "talking_face"],
+        help="Which dataset to validate against",
+    )
     parser.add_argument("--tolerance", type=float, default=0.5, help="Match tolerance in seconds")
     parser.add_argument("--ubfc-ann-dir", default="/tmp/blinkcounter_test/ubfc_ground_truth")
     parser.add_argument("--ubfc-vid-dir", default="/tmp/blinkcounter_test/ubfc_videos")
     parser.add_argument("--eyeblink8-dir", default="/tmp/blinkcounter_test/eyeblink8/eyeblink8")
     parser.add_argument("--talking-face-dir", default="/tmp/blinkcounter_test/talking_face")
-    parser.add_argument("--use-cnn", action="store_true", help="Enable CNN eye-state confirmation gate")
+    parser.add_argument(
+        "--use-cnn", action="store_true", help="Enable CNN eye-state confirmation gate"
+    )
+    parser.add_argument(
+        "--output", type=Path, default=Path(__file__).parent / "multi_dataset_results.json"
+    )
     args = parser.parse_args()
+    if not math.isfinite(args.tolerance) or args.tolerance < 0:
+        parser.error("Tolerance must be finite and non-negative.")
 
     results = {}
 
     if args.dataset in ("all", "eyeblink8"):
         subjects = load_eyeblink8_annotations(args.eyeblink8_dir)
         if subjects:
-            results["eyeblink8"] = run_dataset("EyeBlink8", subjects, fps=30.0, tolerance=args.tolerance, use_cnn=args.use_cnn)
+            results["eyeblink8"] = run_dataset(
+                "EyeBlink8", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+            )
 
     if args.dataset in ("all", "talking_face"):
         subjects = load_talking_face_annotations(args.talking_face_dir)
         if subjects:
-            # Talking Face video is 30 fps (5000 frames, 166.7s duration)
-            results["talking_face"] = run_dataset("Talking Face", subjects, fps=30.0, tolerance=args.tolerance, use_cnn=args.use_cnn)
+            results["talking_face"] = run_dataset(
+                "Talking Face", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+            )
 
     if args.dataset in ("all", "ubfc"):
         annotations = load_ubfc_annotations(args.ubfc_ann_dir)
@@ -279,7 +308,9 @@ def main():
                         subjects.append((subject, str(candidate), frames))
                         break
             if subjects:
-                results["ubfc"] = run_dataset("UBFC-rPPG", subjects, fps=30.0, tolerance=args.tolerance, use_cnn=args.use_cnn)
+                results["ubfc"] = run_dataset(
+                    "UBFC-rPPG", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+                )
 
     # Grand total across all datasets
     if len(results) > 1:
@@ -290,15 +321,17 @@ def main():
         r = grand_tp / (grand_tp + grand_fn) if (grand_tp + grand_fn) > 0 else 0
         f1 = 2 * p * r / (p + r) if (p + r) > 0 else 0
 
-        print(f"\n{'='*70}")
-        print(f"  GRAND TOTAL ACROSS ALL DATASETS")
-        print(f"{'='*70}")
+        print(f"\n{'=' * 70}")
+        print("  GRAND TOTAL ACROSS ALL DATASETS")
+        print(f"{'=' * 70}")
         print(f"  TP={grand_tp} FP={grand_fp} FN={grand_fn}")
         print(f"  Precision={p:.3f} Recall={r:.3f} F1={f1:.3f}")
-        print(f"{'='*70}")
+        print(f"{'=' * 70}")
 
     # Save results
-    output = Path(__file__).parent / "multi_dataset_results.json"
+    if not results:
+        parser.error("No annotated videos found. Check the dataset directory options.")
+    output = args.output
     with open(output, "w") as f:
         json.dump(results, f, indent=2, default=str)
     print(f"\nResults saved to: {output}")

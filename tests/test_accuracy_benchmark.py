@@ -172,7 +172,7 @@ class TestBlinkAccuracy:
         blinks = primary.blink_count
         rate = primary.blinks_per_minute
         print(f"\n  >> Ground truth: {blinks} blinks, {rate:.1f} bpm")
-        print(f"  >> Known actual blinks: 25-27 (detector under-counts)")
+        print("  >> Known actual blinks: 25-27 (detector under-counts)")
 
         _cached_results["ground_truth"] = {
             "video": "Eye Blink Rate Counter",

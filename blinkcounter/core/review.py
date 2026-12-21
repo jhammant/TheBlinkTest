@@ -1,0 +1,246 @@
+"""Editable review layer. Detector output stays intact for later comparison."""
+
+from __future__ import annotations
+
+import csv
+from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from enum import Enum
+from pathlib import Path
+from statistics import median
+from typing import TYPE_CHECKING
+
+from blinkcounter.core.models import AnalysisResult, BatchResult, BlinkEvent, EyeSample, Person
+
+if TYPE_CHECKING:
+    from blinkcounter.core.evidence import EyeSequence
+    from blinkcounter.services.astra import Advice
+
+
+class Decision(Enum):
+    PENDING = "Detected"
+    KEEP = "Kept"
+    EXCLUDE = "Excluded"
+
+
+@dataclass(eq=False)
+class ReviewItem:
+    event: BlinkEvent
+    manual: bool = False
+    decision: Decision = Decision.PENDING
+    advice: Advice | None = None
+    flag: str = ""
+    # Retain only explicitly reviewed sheets in memory so the observations
+    # still correspond to the approved pixels if the file changes on disk.
+    reviewed_sequence: EyeSequence | None = None
+
+    @property
+    def counted(self) -> bool:
+        return self.decision != Decision.EXCLUDE
+
+    @property
+    def status(self) -> str:
+        if self.manual and self.counted:
+            return "Added"
+        return self.decision.value
+
+
+class ReviewTrack:
+    """A single person's editable event list for one video."""
+
+    def __init__(self, video: AnalysisResult, person: Person) -> None:
+        self.video = video
+        self.person = person
+        self.items = [ReviewItem(event, flag=self._flag(event)) for event in person.blink_events]
+
+    def _flag(self, event: BlinkEvent) -> str:
+        """Explain inspectable edge cases without assigning a probability."""
+        samples = self.person.samples
+        if not samples or event.duration_ms is None:
+            return ""
+        fps = self.video.fps
+        start = round(event.timestamp * fps)
+        end = round(event.end_timestamp * fps)
+        lo = bisect_left(samples, start - 0.4 * fps, key=lambda s: s.frame)
+        hi = bisect_right(samples, end + 0.1 * fps, key=lambda s: s.frame)
+        nearby = samples[lo:hi]
+        cycle = [s for s in nearby if start <= s.frame <= end]
+        if len(cycle) < end - start + 1 or any(not s.usable for s in cycle):
+            return "Frame gap"
+        before = [s.ear for s in nearby if s.frame < start and s.usable]
+        if len(before) >= 3 and event.ear_value > 0.65 * median(before):
+            return "Shallow dip"
+        if event.duration_ms < 90:
+            return "Brief dip"
+        if event.duration_ms > 400:
+            return "Slow return"
+        return ""
+
+    def flagged_indices(self) -> list[int]:
+        return [
+            i
+            for i, item in enumerate(self.items)
+            if item.flag and item.decision == Decision.PENDING
+        ]
+
+    @property
+    def count(self) -> int:
+        return sum(item.counted for item in self.items)
+
+    @property
+    def rate(self) -> float | None:
+        seconds = self.person.measured_seconds
+        return 60 * self.count / seconds if seconds >= 1 else None
+
+    def sample_at(self, frame: int) -> EyeSample | None:
+        samples = self.person.samples
+        index = bisect_left(samples, frame, key=lambda s: s.frame)
+        if index < len(samples) and samples[index].frame == frame:
+            return samples[index]
+        return None
+
+    def add(self, frame: int) -> ReviewItem:
+        """Record a manually identified peak without inventing a closure duration."""
+        sample = self.sample_at(frame)
+        if not sample or not sample.usable:
+            raise ValueError("Choose a frame where both eyes could be measured.")
+        time = frame / self.video.fps
+        for item in self.items:
+            event = item.event
+            if event.timestamp - 0.08 <= time <= (event.end_timestamp or event.peak) + 0.08:
+                raise ValueError("An event already covers this frame. Select it in the list.")
+        event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
+        item = ReviewItem(event, manual=True, decision=Decision.KEEP)
+        index = bisect_left(self.items, time, key=lambda i: i.event.peak)
+        self.items.insert(index, item)
+        return item
+
+
+def _safe_cell(value: str) -> str:
+    """Keep filenames and URLs from being interpreted as spreadsheet formulas."""
+    return "'" + value if value.lstrip().startswith(("=", "+", "-", "@")) else value
+
+
+class ReviewSession:
+    """Share edits between playback, per-video comparisons and exports."""
+
+    def __init__(self, result: AnalysisResult | BatchResult) -> None:
+        self.videos = result.video_results if isinstance(result, BatchResult) else [result]
+        self.tracks = [
+            ReviewTrack(video, person) for video in self.videos for person in video.persons
+        ]
+        self.matches = {}
+        if isinstance(result, BatchResult):
+            for group in result.matched_persons:
+                for source, person_id in group.per_video_ids.items():
+                    self.matches[source, person_id] = group.label
+
+    def for_video(self, video: AnalysisResult) -> list[ReviewTrack]:
+        return [track for track in self.tracks if track.video is video]
+
+    def match_label(self, track: ReviewTrack) -> str:
+        return self.matches.get((track.video.video_source, track.person.id), track.person.label)
+
+    def matched_tracks(self, track: ReviewTrack) -> list[ReviewTrack]:
+        """Local labels are reused across files. Only pool explicit matches."""
+        group = self.matches.get((track.video.video_source, track.person.id))
+        if group is None:
+            return [track]
+        return [
+            other
+            for other in self.tracks
+            if self.matches.get((other.video.video_source, other.person.id)) == group
+        ]
+
+    def export(self, path: Path, *, events: bool) -> None:
+        """Write local CSV without face encodings, thumbnails, crops or model prompts."""
+        if path.suffix.lower() != ".csv":
+            raise ValueError("Choose a file with a .csv extension.")
+        if path.exists() and any(
+            source and Path(source).is_file() and path.samefile(source)
+            for video in self.videos
+            for source in (video.local_path, video.video_source)
+        ):
+            raise ValueError("Choose a CSV file separate from the source video.")
+        with path.open("w", newline="", encoding="utf-8") as handle:
+            writer = csv.writer(handle)
+            if events:
+                writer.writerow(
+                    [
+                        "Video Source",
+                        "Person",
+                        "Match",
+                        "Origin",
+                        "Onset (s)",
+                        "Peak (s)",
+                        "End (s)",
+                        "Peak frame (0-based)",
+                        "Duration (ms)",
+                        "Minimum EAR",
+                        "Check reason",
+                        "Decision",
+                        "Counted",
+                        "Review model",
+                        "Suggestion",
+                        "Evidence",
+                        "Reviewed frames (0-based)",
+                        "Eye states",
+                    ]
+                )
+            else:
+                writer.writerow(
+                    [
+                        "Video Source",
+                        "Person",
+                        "Match",
+                        "Detected",
+                        "Total Blinks",
+                        "Blinks/Min",
+                        "Analyzable (s)",
+                        "Visible (s)",
+                        "Video (s)",
+                    ]
+                )
+            for track in self.tracks:
+                video, person = track.video, track.person
+                row = [
+                    _safe_cell(text)
+                    for text in (video.video_source, person.label, self.match_label(track))
+                ]
+                if not events:
+                    writer.writerow(
+                        row
+                        + [
+                            person.blink_count,
+                            track.count,
+                            "" if track.rate is None else f"{track.rate:.2f}",
+                            f"{person.measured_seconds:.3f}",
+                            f"{person.total_visible_duration:.3f}",
+                            f"{video.duration_seconds:.3f}",
+                        ]
+                    )
+                    continue
+                for item in track.items:
+                    event, advice = item.event, item.advice
+                    writer.writerow(
+                        row
+                        + [
+                            "Manual" if item.manual else "Detector",
+                            "" if item.manual else f"{event.timestamp:.4f}",
+                            f"{event.peak:.4f}",
+                            "" if event.end_timestamp is None else f"{event.end_timestamp:.4f}",
+                            round(event.peak * video.fps),
+                            event.duration_ms,
+                            f"{event.ear_value:.4f}",
+                            item.flag,
+                            item.status,
+                            int(item.counted),
+                            advice.model if advice else "",
+                            advice.verdict if advice else "",
+                            advice.evidence if advice else "",
+                            " ".join(map(str, item.reviewed_sequence.frames))
+                            if item.reviewed_sequence
+                            else "",
+                            " ".join(advice.states) if advice else "",
+                        ]
+                    )

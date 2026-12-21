@@ -1,6 +1,5 @@
 """Tests for data models and classification logic."""
 
-import numpy as np
 import pytest
 
 from blinkcounter.core.models import (

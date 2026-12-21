@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
-from blinkcounter.core.blink_detector import calculate_ear, estimate_head_pose, is_face_frontal
+from blinkcounter.core.blink_detector import calculate_ear, estimate_head_pose, is_face_frontal  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # Configuration

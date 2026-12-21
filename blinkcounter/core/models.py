@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
+from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
@@ -18,10 +19,10 @@ from blinkcounter.constants import (
 class BlinkClassification(Enum):
     """Blink rate classification based on blinks per minute."""
 
-    VERY_LOW = "Very Low"  # < 10/min - potential psychopathy indicator
-    LOW = "Low"            # 10-15/min - below normal
-    NORMAL = "Normal"      # 15-20/min - typical range
-    HIGH = "High"          # > 20/min - above normal (stress/anxiety)
+    VERY_LOW = "Very Low"
+    LOW = "Low"
+    NORMAL = "Normal"
+    HIGH = "High"
 
     @staticmethod
     def from_rate(blinks_per_minute: float) -> BlinkClassification:
@@ -51,6 +52,28 @@ class BlinkEvent:
     timestamp: float  # Seconds from video start
     person_id: str
     ear_value: float  # EAR at lowest point of blink
+    peak_timestamp: float | None = None  # Lowest measured EAR, in seconds
+    end_timestamp: float | None = None  # First reopened frame
+
+    @property
+    def peak(self) -> float:
+        return self.peak_timestamp if self.peak_timestamp is not None else self.timestamp
+
+    @property
+    def duration_ms(self) -> int | None:
+        if self.end_timestamp is None:
+            return None
+        return round(1000 * (self.end_timestamp - self.timestamp))
+
+
+@dataclass(frozen=True, slots=True)
+class EyeSample:
+    """One tracked frame. Keep coordinates, never a copy of the video."""
+
+    frame: int
+    ear: float
+    usable: bool
+    box: tuple[int, int, int, int]  # Tight eye region in source pixels, x1 y1 x2 y2
 
 
 @dataclass
@@ -67,6 +90,7 @@ class Person:
     total_visible_duration: float = 0.0  # Total seconds on screen
     analyzable_duration: float = 0.0  # Seconds where detection quality was sufficient
     is_still_image: bool = False  # True if face barely moved (likely a static photo)
+    samples: list[EyeSample] = field(default_factory=list, repr=False)
 
     @property
     def blink_count(self) -> int:
@@ -74,11 +98,17 @@ class Person:
 
     @property
     def blinks_per_minute(self) -> float:
-        # Prefer analyzable_duration when available, fall back to total_visible_duration
-        duration = self.analyzable_duration if self.analyzable_duration >= 1.0 else self.total_visible_duration
+        duration = self.measured_seconds
         if duration < 1.0:
             return 0.0
         return (self.blink_count / duration) * 60.0
+
+    @property
+    def measured_seconds(self) -> float:
+        # Legacy callers can construct a Person with only total_visible_duration.
+        if self.samples or self.analyzable_duration > 0:
+            return self.analyzable_duration
+        return self.total_visible_duration
 
     @property
     def classification(self) -> BlinkClassification:
@@ -94,6 +124,7 @@ class AnalysisResult:
     fps: float
     frames_processed: int
     persons: list[Person] = field(default_factory=list)
+    local_path: str | None = None  # Replay a cached download without reopening the URL
 
     @property
     def person_count(self) -> int:
@@ -109,10 +140,27 @@ class VideoSource:
 
     @property
     def is_youtube(self) -> bool:
-        return any(
-            domain in self.path_or_url
-            for domain in ("youtube.com", "youtu.be", "youtube.co")
-        )
+        try:
+            url = urlsplit(self.path_or_url)
+            host = url.hostname or ""
+            if (
+                url.scheme not in {"http", "https"}
+                or url.username is not None
+                or url.port is not None
+            ):
+                return False
+            parts = url.path.strip("/").split("/")
+            if host in {"youtu.be", "www.youtu.be"}:
+                return len(parts) == 1 and bool(parts[0])
+            if host != "youtube.com" and not host.endswith(".youtube.com"):
+                return False
+            if parts == ["watch"]:
+                return bool(parse_qs(url.query).get("v"))
+            return (
+                len(parts) == 2 and parts[0] in {"shorts", "live", "embed", "v"} and bool(parts[1])
+            )
+        except ValueError:
+            return False
 
 
 @dataclass
@@ -133,6 +181,7 @@ class MatchedPerson:
     per_video_rates: dict[str, float] = field(default_factory=dict)  # video_source -> bpm
     per_video_blink_counts: dict[str, int] = field(default_factory=dict)
     per_video_durations: dict[str, float] = field(default_factory=dict)  # seconds
+    per_video_ids: dict[str, str] = field(default_factory=dict)  # source -> local person id
 
     @property
     def average_blinks_per_minute(self) -> float:

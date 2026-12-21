@@ -6,7 +6,6 @@ Results saved to: celebrity_results.md
 
 import json
 import os
-import sys
 import tempfile
 import time
 from pathlib import Path
@@ -216,7 +215,7 @@ def main():
     all_results = existing.copy()
 
     print(f"\n{'='*60}")
-    print(f"  CELEBRITY BLINK RATE ANALYSIS")
+    print("  CELEBRITY BLINK RATE ANALYSIS")
     print(f"  Analyzing {len(SUBJECTS)} subjects, up to 4 videos each")
     print(f"  Results: {report_file}")
     print(f"{'='*60}\n")
@@ -229,11 +228,11 @@ def main():
             continue
 
         print(f"\n[{i+1}/{len(SUBJECTS)}] {name}")
-        print(f"  Searching YouTube...")
+        print("  Searching YouTube...")
 
         videos = search_youtube(subject, max_results=4)
         if not videos:
-            print(f"  No videos found, skipping")
+            print("  No videos found, skipping")
             all_results[name] = {"error": "No videos found"}
             continue
 
@@ -247,7 +246,7 @@ def main():
             if not local:
                 continue
 
-            print(f"    Analyzing...", end=" ", flush=True)
+            print("    Analyzing...", end=" ", flush=True)
             start = time.time()
             result = analyze_video(local, high_confidence=cli_args.high_confidence, frame_skip=cli_args.frame_skip)
             elapsed = time.time() - start
@@ -296,7 +295,7 @@ def main():
         _write_report(all_results, report_file)
 
     print(f"\n{'='*60}")
-    print(f"  ANALYSIS COMPLETE")
+    print("  ANALYSIS COMPLETE")
     print(f"  Results: {report_file}")
     print(f"{'='*60}\n")
 

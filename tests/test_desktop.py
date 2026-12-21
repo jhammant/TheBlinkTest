@@ -1,0 +1,338 @@
+"""Exercise the real Qt widgets, signals, player and worker threads offscreen."""
+
+import csv
+import os
+import time
+
+import cv2
+import numpy as np
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PyQt6")
+from PyQt6.QtCore import QPoint, Qt, QTimer
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+
+from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson
+from blinkcounter.gui.comparison import Comparison
+from blinkcounter.gui.demo import demo_result
+from blinkcounter.gui.main_window import MainWindow
+from blinkcounter.gui.review_dialog import AdviceDialog, ReviewDialog
+from blinkcounter.gui.theme import install_theme
+from blinkcounter.services import astra
+
+CLICK = Qt.MouseButton.LeftButton
+
+
+@pytest.fixture(scope="module")
+def app():
+    application = QApplication.instance() or QApplication([])
+    install_theme(application)
+    return application
+
+
+@pytest.fixture
+def window(app, monkeypatch):
+    def offline(*args, **kwargs):
+        raise AssertionError("The desktop suite must not call a model")
+
+    monkeypatch.setattr(astra, "review", offline)
+    win = MainWindow()
+    win.show()
+    app.processEvents()
+    yield win
+    if win.results:
+        win.results.dirty = False
+    if win.worker:
+        win.worker.requestInterruption()
+        win.worker.wait(5000)
+        app.processEvents()
+    win.close()
+    win.deleteLater()
+    app.processEvents()
+
+
+def wait_until(test, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not test() and time.monotonic() < deadline:
+        QTest.qWait(15)
+    assert test()
+
+
+def test_offline_demo_review_replay_corrections_and_exports(window, tmp_path, monkeypatch):
+    QTest.mouseClick(window.sources.example.try_demo, CLICK)
+    QTest.qWait(50)
+    result = window.results
+    assert result.track.count == 6
+    assert result.rate.text() == "15.0"
+    assert result.player.frame == 0
+    assert not result.dirty
+
+    QTest.mouseClick(result.replay, CLICK)
+    assert result.player.timer.isActive()
+    assert result.player.frame < 54
+    wait_until(lambda: not result.player.timer.isActive())
+    assert result.player.frame > 54
+    QTest.mouseClick(result.sheet, CLICK, pos=QPoint(12, 12))
+    assert result.player.frame == result.sequence.frames[0]
+    QTest.keyClick(result, Qt.Key.Key_Right)
+    assert result.player.frame == result.sequence.frames[0] + 1
+
+    QTest.mouseClick(result.exclude, CLICK)
+    assert result.track.count == 5
+    assert result.track.person.blink_count == 6
+    assert result.rate.text() == "12.5"
+    assert result.dirty
+    QTest.mouseClick(result.keep, CLICK)
+    assert result.track.count == 6
+    QTest.mouseClick(result.zoom, CLICK)
+    assert result.timeline.end - result.timeline.start == pytest.approx(6)
+    QTest.mouseClick(result.zoom, CLICK)
+    QTest.mouseClick(result.timeline, CLICK, pos=QPoint(result.timeline.width() // 2, 40))
+    assert abs(result.player.frame - 360) <= 1
+    QTest.mouseClick(result.player.add_btn, CLICK)
+    assert result.track.count == 7
+    assert result.item.manual
+
+    events = tmp_path / "events.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(events), ""))
+    window.export_menu.actions()[0].trigger()
+
+    assert not result.dirty
+    with events.open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 7
+    assert sum(row["Origin"] == "Manual" for row in rows) == 1
+    QTest.mouseClick(result.reset, CLICK)
+    assert result.track.count == 6
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
+    QTest.mouseClick(window.back, CLICK)
+    assert window.results is result
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Discard)
+    QTest.mouseClick(window.back, CLICK)
+    assert window.results is None
+    assert result.player.reader is None
+
+
+def test_model_preview_in_bounds_cancel_and_confirm(window, monkeypatch, tmp_path):
+    window.demo()
+    result = window.results
+    sent = []
+    sizes = []
+    monkeypatch.setenv("THEBLINKTEST_MODEL", "test-model")
+
+    def review(sequence, model, **kwargs):
+        sent.append((sequence, model))
+        return astra.Advice(model, "Unclear", "Occluded", ("obscured",) * len(sequence.frames))
+
+    def interact(confirm):
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, ReviewDialog):
+            sizes.append(
+                (
+                    dialog.rect().contains(dialog.preview.geometry()),
+                    dialog.preview.size(),
+                    dialog.preview.pixmap().size(),
+                )
+            )
+            QTest.mouseClick(dialog.send if confirm else dialog.cancel, CLICK)
+
+    monkeypatch.setattr(astra, "review", review)
+    QTimer.singleShot(25, lambda: interact(False))
+    QTest.mouseClick(result.ask, CLICK)
+    assert not sent
+    assert not result.dirty
+    QTimer.singleShot(25, lambda: interact(True))
+    QTest.mouseClick(result.ask, CLICK)
+
+    assert len(sizes) == 2
+    assert all(inside and actual == expected for inside, actual, expected in sizes)
+    assert sent == [(result.sequence, "test-model")]
+    assert result.item.advice.verdict == "Unclear"
+    assert result.track.count == 6
+    assert result.item.status == "Detected"
+    assert result.ask.text() == "View Astra review"
+    assert result.dirty
+
+    def inspect_local_response():
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, AdviceDialog):
+            QTest.mouseClick(dialog.tiles[4], CLICK)
+        elif dialog:
+            dialog.reject()
+
+    result.events.setCurrentRow(1)
+    result.events.setCurrentRow(0)
+    QTimer.singleShot(25, inspect_local_response)
+    QTest.mouseClick(result.ask, CLICK)
+    path = tmp_path / "events.csv"
+    result.session.export(path, events=True)
+
+    assert len(sent) == 1
+    assert result.sequence is sent[0][0]
+    assert result.player.frame == result.sequence.frames[4]
+    with path.open() as handle:
+        first = next(csv.DictReader(handle))
+    assert first["Eye states"].split() == ["obscured"] * len(result.sequence.frames)
+    assert tuple(map(int, first["Reviewed frames (0-based)"].split())) == result.sequence.frames
+
+
+def test_comparison_weights_matched_clips_and_preserves_edits_after_sort(window):
+    clips = [demo_result() for _ in range(3)]
+    for name, clip in zip(("short", "long", "unmatched"), clips, strict=True):
+        clip.video_source = name
+    clips[0].persons[0].analyzable_duration = 12.0
+    match = MatchedPerson("A", per_video_ids={"short": "demo", "long": "demo"})
+    window.show_result(BatchResult(clips, [match]), demo=True)
+    result = window.results
+    result.exclude.click()
+
+    dialog = Comparison(result.session, result)
+    dialog.table.sortItems(1, Qt.SortOrder.AscendingOrder)
+    dialog.table.selectRow(0)
+    assert dialog.selected_index() == 1
+    assert "11 blinks in 36.0 usable seconds" in dialog.total.text()
+    assert "18.3 per minute" in dialog.total.text()
+    dialog.table.selectRow(2)
+    assert "1 clip" in dialog.total.text()
+    assert "15.0 per minute" in dialog.total.text()
+    dialog.close()
+
+
+def test_next_flag_wraps_and_stops_showing_after_decisions(window):
+    demo = demo_result()
+    for index in (1, 4):
+        event = demo.persons[0].blink_events[index]
+        event.ear_value = 0.23
+    window.show_result(demo, demo=True)
+    result = window.results
+    assert result.next_flag.text() == "Next flag (2)"
+    result.events.setCurrentRow(5)
+
+    result.next_flag.click()
+    assert result.events.currentRow() == 1
+    result.keep.click()
+    result.next_flag.click()
+    assert result.events.currentRow() == 4
+    result.exclude.click()
+
+    assert not result.next_flag.isVisible()
+    assert result.progress.text() == "2 of 6 checked"
+    assert result.track.count == 5
+    result.reset.click()
+    assert result.next_flag.isVisible()
+    assert result.next_flag.text() == "Next flag (1)"
+
+
+def test_keyboard_decisions_advance_once_and_wrap_to_unchecked_events(window):
+    window.demo()
+    result = window.results
+    result.events.setCurrentRow(5)
+    window.export.setFocus()
+    QTest.qWait(25)
+
+    QTest.keyClick(window.export, Qt.Key.Key_X)
+    assert result.events.currentRow() == 0
+    assert result.track.count == 5
+    for _ in range(5):
+        QTest.keyClick(result, Qt.Key.Key_K)
+
+    assert result.progress.text() == "6 of 6 checked"
+    assert result.events.currentRow() == 4
+    assert result.track.items[5].status == "Excluded"
+    assert result.track.count == 5
+    assert result.track.person.blink_count == 6
+
+
+def test_cancel_during_model_review_leaves_original_intact(window, monkeypatch):
+    from concurrent.futures import CancelledError
+
+    window.demo()
+    result = window.results
+
+    def wait_for_cancel(sequence, model, *, cancelled):
+        deadline = time.monotonic() + 2
+        while not cancelled() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise CancelledError()
+
+    monkeypatch.setattr(astra, "review", wait_for_cancel)
+    dialog = ReviewDialog(result.sequence, "test-model", result)
+    dialog.show()
+    dialog.send.click()
+    assert dialog.worker is not None
+    dialog.reject()
+    wait_until(lambda: dialog.worker is None)
+
+    assert not dialog.isVisible()
+    assert dialog.advice is None
+    assert not result.dirty
+
+
+def test_switching_video_preserves_review_state_and_keeps_empty_tracks_usable(window):
+    first = demo_result()
+    empty = AnalysisResult("Empty clip", 24, 30, 720)
+    window.show_result(BatchResult(video_results=[first, empty]), demo=True)
+    result = window.results
+    result.exclude.click()
+
+    result.sources.setCurrentIndex(1)
+    assert result.track is None
+    assert result.empty.isVisible()
+    assert not result.ask.isEnabled()
+    assert not result.player.add_btn.isEnabled()
+    result.sources.setCurrentIndex(0)
+
+    assert result.count.text() == "5"
+    assert result.item.status == "Excluded"
+    assert result.player.frame == round(result.item.event.peak * 30)
+
+
+def test_queue_url_validation_and_deduplication(window, tmp_path):
+    sources = window.sources
+    sources.url.setText("https://example.com/?youtube.com")
+    sources.start.click()
+    assert not sources.paths
+    assert sources.message.isVisible()
+    clip = tmp_path / "local.mp4"
+    clip.touch()
+    sources.url.clear()
+    sources.add_sources([str(clip), str(clip)])
+    sources.url.setText("https://youtu.be/abc123")
+    QTest.keyClick(sources.url, Qt.Key.Key_Return)
+    assert sources.start.text() == "Analyze 2 videos"
+    assert sources.list.count() == 2
+    sources.remove_selected()
+    assert sources.paths == [str(clip.resolve())]
+
+
+def test_real_worker_handles_video_with_no_faces(window, tmp_path):
+    video = str(tmp_path / "empty.avi")
+    writer = cv2.VideoWriter(video, cv2.VideoWriter_fourcc(*"MJPG"), 24, (160, 120))
+    assert writer.isOpened()
+    for _ in range(12):
+        writer.write(np.zeros((120, 160, 3), np.uint8))
+    writer.release()
+
+    window.sources.add_sources([video])
+    QTest.mouseClick(window.sources.start, CLICK)
+    assert window.worker is not None
+    wait_until(lambda: window.worker is None, timeout=15)
+
+    assert window.results is not None
+    assert window.results.empty.isVisible()
+    assert not window.export.isEnabled()
+    assert not window.results.ask.isEnabled()
+    assert window.results.player.reader.last == 11
+
+
+def test_analysis_worker_error_allows_retry(window, tmp_path):
+    clip = tmp_path / "corrupt.mp4"
+    clip.write_bytes(b"unreadable video")
+    window.sources.add_sources([str(clip)])
+    window.sources.start.click()
+    wait_until(lambda: window.worker is None, timeout=15)
+    assert window.results is None
+    assert "Cannot open video" in window.sources.message.text()
+    assert window.sources.start.isEnabled()

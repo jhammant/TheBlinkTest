@@ -1,251 +1,161 @@
 # TheBlinkTest
 
-Analyze blink rates in videos to detect potential psychopathic traits and other behavioral indicators.
+Measure blinks in video, replay each detection and correct the results. The
+desktop app runs on your machine. Optional Astra review gives a second opinion
+on one short sequence of eye crops at a time.
 
-Research shows that spontaneous blink rate correlates with emotional reactivity — psychopathy is associated with significantly reduced blink rates (Lykken 1957, Forth & Hare 1989, Baskin-Sommers et al. 2013). Normal blink rate is 15-20 blinks/min.
+![TheBlinkTest desktop reviewer with the synthetic demo, eye-openness chart, time-stamped events and frame preview](docs/review.webp)
 
-## What It Does
+## Try the desktop app
 
-- Detects and tracks faces in video using dlib + face_recognition
-- Measures blink rate using Eye Aspect Ratio (EAR) with adaptive per-person thresholds
-- Matches the same person across multiple videos
-- Generates a psychopathy risk assessment with behavioral indicators
-- Searches YouTube by name to auto-analyze public figures
-
-## Install
-
-```bash
-pip install theblinktest
-```
-
-On first run, it will automatically download the required dlib face model (~95MB).
-
-### From Source
+These instructions are for the development checkout. The published 0.2.x
+package predates this reviewer. Use Python 3.10 or later. If pip needs to
+compile dlib, install CMake and a C++ compiler first.
 
 ```bash
 git clone https://github.com/jhammant/TheBlinkTest.git
 cd TheBlinkTest
-pip install -e .
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e '.[gui]'
+theblinktest gui --demo
 ```
 
-## Quick Start
+On Windows, activate the environment with `.venv\Scripts\Activate.ps1` in
+PowerShell. For the CLI alone use `python -m pip install -e .`.
+To match the tested desktop dependencies on macOS with Python 3.14,
+use `python -m pip install -c requirements-macos-py314.lock -e '.[gui]'`.
+
+The 24-second demo has six synthetic closures. It runs the same blink state
+machine as real footage, with a simulated eye-openness signal. It needs no
+video, account or network connection. The real detector uses the dlib
+landmarks already supplied by `face-recognition-models`.
+
+## Review a video
+
+1. Start `theblinktest gui` and drop in one or more videos. You can also add
+   direct YouTube links. Choose **Analyze** to start the queue.
+2. Pick a person and click an event. The player jumps to the lowest measured
+   eye opening. Click a crop to see that frame at full size. Press **R** for a
+   short replay, **Space** for play or pause and **←** or **→** for one frame.
+3. Drag along the eye-openness trace to look for missing blinks. Use **Zoom to
+   6 s** for detail and **Add blink** at a missed closure. Blank spans indicate
+   missing or rejected measurements.
+4. Use **Next flag** to inspect a shallow dip, a brief closure, a slow return
+   or a tracking gap. Flags are review hints. **Keep** confirms a detection,
+   **Exclude** removes it from the count, and undo restores the original entry.
+5. For batches, **Compare** shows per-clip rates and the combined count divided
+   by total usable time. Verify face matches in the video. A recurring face
+   may be a different person from the one you intended to measure.
+6. **Export CSV** saves either individual events and decisions or per-person
+   totals. Excluded events stay in the event file. Manual entries have no
+   invented onset or duration. Edits live in memory until you leave the review.
+
+For a long clip, **K** keeps a detection and **X** excludes it. Both keys
+advance to the next unchecked blink. **F** jumps to the next flagged event.
+The on-screen Keep and Exclude buttons leave the current event selected.
+
+Playback is silent. Times use source frame numbers and the encoded frame rate.
+For precise work, use constant-frame-rate clips. Events need at least two
+low samples, so low frame rates and frame skipping can miss fast closures.
+
+## Optional Astra review
+
+Install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in
+with an account that can use a vision-capable model. The default is
+`gpt-6.3-astra`. Set `THEBLINKTEST_MODEL` to a different available Codex
+vision model ID if needed. The app never switches providers on failure.
+
+1. Select **Review with Astra** and inspect the exact image. Cancel if the
+   crops include the wrong person or anything you do not want to send.
+2. **Send eye crops** starts one [non-interactive Codex request](https://developers.openai.com/codex/noninteractive/)
+   using your account quota. The app attaches a single numbered image of
+   five to nine eye crops and their times relative to the selected frame.
+   It does not attach the video, audio, source name or face embeddings.
+3. The reviewer labels each crop and suggests **Likely blink**, **Unlikely
+   blink** or **Unclear**. A positive suggestion requires an open–closed–open
+   sequence in the returned states. Only your decisions change the count.
+4. **View Astra review** reopens the original sheet locally. Click a labeled
+   crop to inspect that frame in the player. The event CSV pairs the ordered
+   frame numbers with the returned eye states. It contains no images.
+
+Eye crops can identify people. Use footage you have permission to process and
+share. The CLI runs in a private temporary directory in read-only, ephemeral
+mode. Temporary review files are removed when the request ends. Reviewed
+sheets stay in memory for the current review session. Remote
+processing is subject to your account's data controls. Missing access, a
+timeout or malformed output leaves local review available. No request is sent
+during automatic detection, playback or CSV export.
+
+## Command line
 
 ```bash
-# Analyze someone by name (searches YouTube automatically)
-theblinktest analyze "Oprah Winfrey"
-
-# Or use the shortcut command
+theblinktest gui interview.mp4 second-take.mov
+theblinktest video interview.mp4 --events-csv events.csv --summary-csv summary.csv
+theblinktest video interview.mp4 --high-confidence
+theblinktest video interview.mp4 --frame-skip 2
+theblinktest analyze "David Attenborough" --videos 3 --max-duration 180
 blink-analyze "David Attenborough"
 ```
 
-## Usage
+`analyze` searches YouTube. `video` accepts a file or a direct video URL.
+YouTube downloads use yt-dlp and cache video under
+`~/.cache/blinkcounter/videos/`. Some formats need FFmpeg. Browser cookies are
+off by default. Set `BLINKCOUNTER_COOKIES_BROWSER` explicitly to opt in.
+CSV exports include the source path or link, so inspect the file before sharing.
 
-### Search YouTube and Analyze
+## How detection works
 
-```bash
-# Search for videos of a person and analyze their blink rate
-theblinktest analyze "David Attenborough"
+The face tracker periodically re-detects faces and checks for scene changes.
+For each track, six landmarks per eye give the eye aspect ratio (EAR), a
+measure of eyelid opening relative to eye width. The detector estimates a
+rolling open-eye baseline, freezes it during closure and waits for recovery
+before emitting a single event. It checks duration, depth, head movement
+relative to face size, and measurement quality. Missing observations cannot
+complete a blink across a long gap.
 
-# Analyze more videos for better accuracy
-theblinktest analyze "Taylor Swift" --videos 5
+Rates use the time with usable eye measurements. Coverage divides that time
+by the entire clip length. **High confidence only** uses a stricter quality
+gate and requires at least three usable seconds per person. If the optional
+local CNN and PyTorch are present, this mode also uses the CNN to corroborate
+closures. Its weights are not distributed with the app.
 
-# High-confidence mode — only uses clear frontal segments (best for long videos)
-theblinktest analyze "Gordon Ramsay" --high-confidence
+On nine annotated videos the local detector matched **394 of 469** reference
+events with **42 false detections** at ±0.5 s. The previous checkout matched
+331 with 210 false detections on the same inputs. See
+[benchmark details, limitations and reproduction](docs/benchmarks.md).
+No manual edits or model reviews contributed to these numbers.
 
-# Control speed vs accuracy (1=every frame, 2=2x faster, 3=3x faster)
-theblinktest analyze "Elon Musk" --frame-skip 2
-```
+## Changes from 0.2.x
 
-### Analyze Local Videos
+- The GUI and CLI report measurements. The legacy personality and deception
+  scores are no longer part of those outputs. Blink detection benchmarks do
+  not validate behavioral or clinical inferences.
+- The CSV layout has changed. Summary rows distinguish raw and reviewed
+  counts. Event rows include frame numbers, decisions and model suggestions.
+- The desktop extra uses PyQt6, with native plotting. Local analysis needs no
+  first-launch model download. YouTube cookie access is now explicit.
 
-```bash
-# Analyze a local video file
-theblinktest video path/to/video.mp4
-
-# Analyze a YouTube URL directly
-theblinktest video "https://www.youtube.com/watch?v=..."
-
-# Multiple videos — finds the common person and aggregates their rate
-python -m blinkcounter.tools.analyze_person video1.mp4 video2.mp4 video3.mp4
-```
-
-### GUI Application
-
-```bash
-# Requires: pip install theblinktest[gui]
-theblinktest gui
-```
-
-Features:
-- Drag and drop video files
-- YouTube URL input
-- Batch analysis mode
-- Per-person face thumbnails with blink rate cards
-- Bar charts and timeline scatter plots
-- CSV export
-
-## Sample Output
-
-```text
-============================================================
-  BLINK RATE PSYCHOPATHY RISK ASSESSMENT
-============================================================
-
-  Subject:        Person A
-  Blink Rate:     12.6 blinks/min
-  Classification: Low
-  Analyzed:       119s of video
-  Confidence:     Medium
-
-------------------------------------------------------------
-
-  RISK SCORE:     25/100
-  RISK LEVEL:     Low
-  [##########------------------------------]
-   0    20    40    60    80   100
-   Minimal  Low  Moderate Elevated High
-
-------------------------------------------------------------
-  REFERENCE RANGES:
-    < 10/min  = Very Low  (potential psychopathy indicator)
-   10-15/min  = Low       (below average)
-   15-20/min  = Normal    (healthy range)
-    > 20/min  = High      (stress/anxiety indicator)
-
-------------------------------------------------------------
-  ADDITIONAL BEHAVIORAL INDICATORS:
-    ~ Stress/Anxiety: LOW
-    ~ Focus Level: HIGH
-    ~ Deception Signal: BASELINE
-    ~ Fatigue: UNLIKELY
-    ~ Emotional Engagement: MODERATE
-    ~ Data Quality: ADEQUATE
-
-============================================================
-  DISCLAIMER: This is an experimental research tool.
-  Blink rate alone CANNOT diagnose psychopathy.
-============================================================
-```
-
-## How It Works
-
-### Detection Pipeline
-
-1. **Face Detection**: dlib HOG detector finds faces in each frame
-2. **Face Tracking**: dlib correlation tracker maintains identity between detection frames
-3. **Landmark Extraction**: 68-point facial landmarks locate eye regions
-4. **EAR Calculation**: Eye Aspect Ratio measures eye openness from 6 landmark points per eye
-5. **Adaptive Threshold**: Per-person baseline with 25% drop = blink detected
-6. **Quality Gating**: Skips frames where face angle/size prevents reliable measurement
-7. **Head Pose Filtering**: Rejects false positives from head movements using nose/chin geometry
-8. **Person Merging**: Combines fragmented identities (same person detected as multiple IDs)
-
-### Accuracy
-
-Validated against three academic ground-truth datasets:
-
-| Dataset | Blinks | Recall | Precision | F1 Score |
-|---------|--------|--------|-----------|----------|
-| Talking Face (1 subject) | 61 | 96.7% | 92.2% | **0.944** |
-| EyeBlink8 (4 subjects, 8 videos) | 408 | 96.1% | 68.3% | **0.798** |
-| UBFC-rPPG (42 subjects) | 220 | ~40% | ~45% | 0.428 |
-
-Recall is consistently high (96%+) — the detector catches nearly all real blinks. Videos downloaded from YouTube are cached at `~/.cache/blinkcounter/videos/` for instant re-analysis.
-
-### CNN Eye Classifier (Optional)
-
-A CNN eye-state classifier can be trained on self-supervised data for improved accuracy:
+## Development
 
 ```bash
-# Install ML dependencies
-pip install torch torchvision
+python -m pip install -e '.[gui,dev]'
+python -m pytest -q
+ruff check .
+```
 
-# Generate training data from videos
-python blinkcounter/tools/generate_training_data.py
+The Qt tests run offscreen. Model tests use controlled responses. Historical
+video fixtures in `/tmp/blinkcounter_test` are optional and skipped when
+absent. The public benchmarks are separate from the test suite.
 
-# Train classifier (~5 min on Apple Silicon)
+Experimental training scripts remain available with the `ml` extra. For the
+eye-state CNN, supply training crops and run the following command.
+
+```bash
 python train_eye_classifier.py --data-dir blinkcounter/training_data
 ```
 
-Best validation accuracy: **97.9%** on domain-matched data.
-
-## Blink Rate Classifications
-
-| Range | Classification | Interpretation |
-|-------|---------------|----------------|
-| < 10/min | Very Low | Potential psychopathy indicator, reduced emotional reactivity |
-| 10-15/min | Low | Below average, may indicate focus or emotional flatness |
-| 15-20/min | Normal | Healthy, typical blink rate |
-| > 20/min | High | Stress, anxiety, fatigue, or stimulant use |
-
-## Behavioral Indicators
-
-Beyond psychopathy, blink rate analysis can indicate:
-
-- **Stress/Anxiety**: Elevated blink rate correlates with stress
-- **Focus Level**: Reduced blinking during intense concentration
-- **Deception**: Research shows blink rate increases when lying (Leal & Vrij, 2008)
-- **Fatigue**: Drowsiness increases blink rate
-- **Emotional Engagement**: Low blink rate = reduced emotional processing
-
-## Requirements
-
-- Python 3.10+
-- macOS, Linux, or Windows
-- ~100MB for dlib shape predictor model
-- Optional: PyTorch for CNN classifier training (Apple Silicon MPS supported)
-
-### Dependencies
-
-```text
-dlib              # Face detection + 68-landmark predictor
-face-recognition  # 128-dim face encoding for person matching
-opencv-python     # Video processing
-numpy             # Array math
-PyQt6             # GUI (optional)
-matplotlib        # Charts (optional)
-yt-dlp            # YouTube download
-```
-
-## Project Structure
-
-```text
-TheBlinkTest/
-├── blinkcounter/
-│   ├── core/
-│   │   ├── assessment.py       # Psychopathy risk scoring
-│   │   ├── blink_detector.py   # EAR + adaptive threshold + state machine
-│   │   ├── face_tracker.py     # Correlation tracking + person merging
-│   │   ├── video_analyzer.py   # Pipeline-threaded frame processing
-│   │   ├── eye_classifier.py   # CNN inference (optional)
-│   │   ├── batch_analyzer.py   # Multi-video analysis
-│   │   └── models.py           # Data models
-│   ├── gui/                    # PyQt6 GUI
-│   ├── tools/
-│   │   ├── analyze_by_name.py  # YouTube search + analyze
-│   │   ├── analyze_person.py   # Cross-video person matching
-│   │   ├── show_faces.py       # Face gallery output
-│   │   └── generate_training_data.py
-│   ├── services/
-│   │   └── youtube.py          # yt-dlp download
-│   └── models/                 # Model files (downloaded separately)
-├── tests/
-├── train_eye_classifier.py     # CNN training pipeline
-└── README.md
-```
-
-## Disclaimer
-
-**This is an experimental research and educational tool.** Blink rate is ONE of many potential behavioral indicators and **cannot diagnose psychopathy or any other condition**. Many factors affect blink rate including lighting, screen use, fatigue, medication, dry eyes, contact lenses, and environmental conditions. Do not use this tool to make judgments about individuals. Always consult qualified mental health professionals for clinical assessments.
-
-## Research References
-
-- Bentivoglio, A. R., et al. (1997). Analysis of blink rate patterns in normal subjects. *Movement Disorders*, 12(6), 1028-1034.
-- Lykken, D. T. (1957). A study of anxiety in the sociopathic personality. *Journal of Abnormal and Social Psychology*, 55(1), 6-10.
-- Forth, A. E., & Hare, R. D. (1989). The contingent negative variation in psychopaths. *Psychophysiology*, 26(6), 676-682.
-- Baskin-Sommers, A. R., et al. (2013). Psychopathy and the regulation of attention. *Journal of Abnormal Psychology*, 122(1), 121-126.
-- Leal, S., & Vrij, A. (2008). Blinking during and after lying. *Journal of Nonverbal Behavior*, 32(4), 187-194.
-
 ## License
 
-MIT
+MIT for the project code. Dependencies, external datasets and model weights
+have their own terms.

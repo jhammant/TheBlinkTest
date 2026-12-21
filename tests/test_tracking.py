@@ -1,0 +1,118 @@
+"""Face identity continuity, cuts and benchmark accounting."""
+
+import numpy as np
+import pytest
+
+from blinkcounter.core.face_tracker import FaceTracker, _TrackedFace
+from blinkcounter.core.models import AnalysisResult, BlinkEvent, EyeSample, Person
+from run_multi_dataset_validation import analyze_subject, match_blinks
+
+
+def face(label, offset, frame):
+    return Person(
+        label,
+        label,
+        face_encoding=np.array([offset, 0.0]),
+        first_seen_at=frame / 30,
+        last_seen_at=(frame + 4) / 30,
+        blink_events=[BlinkEvent(frame / 30, label, 0.14)],
+        samples=[EyeSample(frame, 0.14, True, (20, 30, 80, 50))],
+    )
+
+
+def test_same_position_cannot_override_different_encoding():
+    tracker = FaceTracker()
+    tracker._tracked_faces = [_TrackedFace(face("A", 0, 0), None, None, (30, 40))]
+
+    assert tracker._find_best_tracked_match(np.array([0.68, 0]), 30, 40, set()) is None
+    assert tracker._find_best_tracked_match(np.array([0.1, 0]), 60, 55, set()) == 0
+    assert tracker._find_best_tracked_match(np.array([0.1, 0]), 60, 55, {0}) is None
+    tracker.scene_changed = True
+    assert tracker._find_best_tracked_match(None, 30, 40, set()) is None
+
+
+def test_cut_between_detection_frames_forces_a_new_detection(monkeypatch):
+    calls = []
+    tracker = FaceTracker(detect_interval=10)
+    tracker._tracked_faces = [_TrackedFace(face("A", 0, 0), None, None, (30, 40))]
+    monkeypatch.setattr(tracker, "_detection_pass", lambda *a: calls.append("detect") or [])
+    monkeypatch.setattr(tracker, "_tracking_pass", lambda *a: calls.append("track") or [])
+
+    for frame, pixel in enumerate((40, 41, 119, 117)):
+        tracker.process_frame(np.full((60, 80, 3), pixel, np.uint8), frame / 30)
+    assert calls == ["detect", "track", "detect", "track"]
+    tracker.reset()
+    tracker.process_frame(np.zeros((60, 80, 3), np.uint8), 0)
+    assert not tracker.scene_changed
+
+
+def test_merge_transfers_events_and_samples_only_for_disjoint_tracks():
+    tracker = FaceTracker()
+    tracker._persons = [face("A", 0, 0), face("B", 0.3, 0), face("C", 0.15, 30)]
+
+    first, second = tracker.get_persons()
+
+    assert first.label == "A" and second.label == "B"
+    assert [s.frame for s in first.samples] == [0, 30]
+    assert [e.person_id for e in first.blink_events] == ["A", "A"]
+    assert second.blink_count == 1
+
+
+def test_validation_uses_actual_fps_and_counts_missed_tracks(monkeypatch):
+    from blinkcounter.core.video_analyzer import VideoAnalyzer
+
+    result = AnalysisResult("sample", 10, 25, 250, [face("A", 0, 120)])
+    monkeypatch.setattr(VideoAnalyzer, "analyze", lambda *args: result)
+
+    match = analyze_subject("sample", [100], tolerance=0.01)
+    result.persons.clear()
+    missed = analyze_subject("sample", [100], tolerance=0.01)
+
+    assert (match["tp"], match["fp"], match["fn"]) == (1, 0, 0)
+    assert (missed["tp"], missed["fp"], missed["fn"]) == (0, 0, 1)
+
+
+def test_validation_does_not_reward_duplicate_detections():
+    result = match_blinks([1.05, 1.1, 4.0], [1.0, 6.0], 0.2)
+    assert (result["tp"], result["fp"], result["fn"]) == (1, 2, 1)
+    with pytest.raises(ValueError):
+        match_blinks([], [], -1)
+
+
+def test_ubfc_runner_forwards_requested_tolerance_and_counts_absent_faces(monkeypatch, tmp_path):
+    import json
+    import sys
+
+    import run_ground_truth_validation as ubfc
+    from blinkcounter.core.video_analyzer import VideoAnalyzer
+
+    for name in ("a", "b"):
+        (tmp_path / f"{name}_blink_groundtruth.txt").write_text("100\n")
+        (tmp_path / f"{name}.avi").touch()
+
+    def measurement(self, path, callback):
+        persons = [face("a", 0, 129)] if path.endswith("a.avi") else []
+        return AnalysisResult(path, 10, 30, 300, persons)
+
+    monkeypatch.setattr(VideoAnalyzer, "analyze", measurement)
+    monkeypatch.setattr(ubfc, "__file__", str(tmp_path / "validate.py"))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "validate",
+            "--annotation-dir",
+            str(tmp_path),
+            "--video-dir",
+            str(tmp_path),
+            "--tolerance",
+            "0.01",
+        ],
+    )
+
+    ubfc.main()
+
+    report = json.loads((tmp_path / "ground_truth_results.json").read_text())
+    assert (report["total_tp"], report["total_fp"], report["total_fn"]) == (0, 1, 2)
+    assert report["tolerance_seconds"] == 0.01
+    assert [row["name"] for row in report["per_subject"]] == ["a", "b"]

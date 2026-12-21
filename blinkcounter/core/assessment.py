@@ -17,9 +17,8 @@ cannot diagnose psychopathy. Do not use this to make judgments about individuals
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
-from blinkcounter.core.models import Person, AnalysisResult, BlinkClassification
+from blinkcounter.core.models import Person, BlinkClassification
 
 
 @dataclass
@@ -312,8 +311,8 @@ def format_assessment(assessment: BlinkAssessment) -> str:
     lines.append(f"  RISK SCORE:     {assessment.risk_score}/100")
     lines.append(f"  RISK LEVEL:     {assessment.risk_level}")
     lines.append(f"  [{bar}]")
-    lines.append(f"   0    20    40    60    80   100")
-    lines.append(f"   Minimal  Low  Moderate Elevated High")
+    lines.append("   0    20    40    60    80   100")
+    lines.append("   Minimal  Low  Moderate Elevated High")
     lines.append("")
 
     # Normal range reference
