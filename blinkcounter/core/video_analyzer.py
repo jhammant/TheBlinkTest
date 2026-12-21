@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+from array import array
 from collections.abc import Callable
 from concurrent.futures import CancelledError
 from contextlib import ExitStack
+from zlib import crc32
 
 import cv2
 import numpy as np
@@ -121,6 +123,7 @@ class VideoAnalyzer:
             cuts: set[int] = set()
             cnn = EyeStateClassifier() if self._use_cnn else None
             processed = frame_number = 0
+            checksums = array("I")
             first_time = None
             drifted = 0
             while True:
@@ -131,6 +134,9 @@ class VideoAnalyzer:
                     break
                 index = frame_number
                 frame_number += 1
+                # The player can step onto skipped frames too. Retain four
+                # bytes per decoded frame to catch inaccurate video seeks.
+                checksums.append(crc32(np.ascontiguousarray(frame)))
                 if index % self._step:
                     continue
 
@@ -231,6 +237,7 @@ class VideoAnalyzer:
             detector=detector,
             scene_cuts=frozenset(cuts),
             irregular_timing=drifted >= 3,
+            frame_checksums=checksums,
         )
 
     def _measure(

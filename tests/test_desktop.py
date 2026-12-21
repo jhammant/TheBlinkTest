@@ -86,6 +86,51 @@ def test_reader_fails_closed_on_inaccurate_seek(monkeypatch, tmp_path):
     capture.release.assert_called_once()
 
 
+def test_reader_recovers_shifted_pixels_and_rejects_changed_source(monkeypatch, tmp_path):
+    from zlib import crc32
+
+    path = tmp_path / "uneven.avi"
+    path.touch()
+    result = AnalysisResult(str(path), 10, 30, 300)
+
+    def frame(index):
+        return np.full((2, 2, 3), index, np.uint16)
+
+    result.frame_checksums.extend(crc32(frame(i)) for i in range(300))
+
+    class ShiftedDecoder:
+        def __init__(self, path):
+            self.index = 0
+
+        def set(self, prop, index):
+            self.index = index
+            return True
+
+        def get(self, prop):
+            return self.index
+
+        def grab(self):
+            self.index += 1
+            return True
+
+        def read(self):
+            self.grab()
+            return True, frame(self.index - 1 + 12)
+
+        def release(self):
+            pass
+
+    monkeypatch.setattr(cv2, "VideoCapture", ShiftedDecoder)
+    reader = FrameReader(result)
+
+    assert np.array_equal(reader.read(200), frame(200))
+    assert np.array_equal(reader.read(201), frame(201))
+    result.frame_checksums[202] = crc32(frame(999))
+    with pytest.raises(ValueError, match="verify"):
+        reader.read(202)
+    reader.close()
+
+
 @pytest.fixture(scope="module")
 def app():
     application = QApplication.instance() or QApplication([])

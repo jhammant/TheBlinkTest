@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from pathlib import Path
+from zlib import crc32
 
 import cv2
 import numpy as np
@@ -25,9 +26,12 @@ class FrameReader:
     _LINEAR_PREFIX = 96
 
     def __init__(self, video: AnalysisResult, demo: bool = False) -> None:
-        self.last = max(0, round(video.duration_seconds * video.fps) - 1)
+        frames = len(video.frame_checksums) or round(video.duration_seconds * video.fps)
+        self.last = max(0, frames - 1)
         self.source = video.local_path or video.video_source
         self.demo = demo
+        self._checksums = video.frame_checksums
+        self._irregular = video.irregular_timing
         self._capture = None
         self._next = 0
         self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
@@ -47,35 +51,82 @@ class FrameReader:
         if self.demo:
             frame = demo_frame(index)
         else:
-            if index < self._LINEAR_PREFIX and index < self._next:
-                self.close()
-            if self._capture is None:
-                if not Path(self.source).is_file():
-                    raise ValueError(
-                        "The local video is no longer available. Reopen the file to review it."
-                    )
-                self._capture = cv2.VideoCapture(self.source)
-            if index >= self._LINEAR_PREFIX and (index < self._next or index > self._next + 16):
-                if (
-                    not self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
-                    or self._capture.get(cv2.CAP_PROP_POS_FRAMES) != index
-                ):
-                    self.close()
-                    raise ValueError("Could not seek to this frame.")
-                self._next = index
-            while self._next < index:
-                if not self._capture.grab():
-                    self.close()
-                    raise ValueError("Could not advance to this frame.")
-                self._next += 1
-            ok, frame = self._capture.read()
-            if not ok:
-                self.close()
-                raise ValueError("This frame could not be read. Check the local video.")
-            self._next = index + 1
+            try:
+                frame = self._decode(index)
+            except ValueError:
+                if not self._irregular or not self._checksums or index < self._LINEAR_PREFIX:
+                    raise
+                frame = self._recover(index)
+            else:
+                if self._checksums and crc32(frame) != self._checksums[index]:
+                    frame = self._recover(index)
         self._cache[index] = frame
         while len(self._cache) > max(1, min(14, 32_000_000 // frame.nbytes)):
             self._cache.popitem(last=False)
+        return frame
+
+    def _recover(self, index: int) -> np.ndarray:
+        """An apparently successful seek can miss on variable-rate footage."""
+        # Find an earlier frame by its pixels, then advance in decode order.
+        # Bound both kinds of work on the UI thread. Recheck the target even
+        # when the anchor matched, since a video may contain repeated frames.
+        probe = max(0, index - self._LINEAR_PREFIX)
+        for _ in range(4):
+            self.close()
+            try:
+                frame = self._decode(probe)
+            except ValueError:
+                if probe == 0:
+                    raise
+                probe //= 2
+                continue
+            try:
+                actual = self._checksums.index(crc32(frame))
+            except ValueError:
+                break  # This image was never present in the analyzed video.
+            if actual <= index <= actual + 360:
+                self._next = actual + 1
+                if actual < index:
+                    frame = self._advance_to(index)
+                if crc32(frame) == self._checksums[index]:
+                    return frame
+                break
+            probe = min(self.last, max(0, probe + index - actual))
+        self.close()
+        raise ValueError(
+            "Could not verify this frame. Check the source file or use a constant-frame-rate copy."
+        )
+
+    def _decode(self, index: int) -> np.ndarray:
+        if index < self._LINEAR_PREFIX and index < self._next:
+            self.close()
+        if self._capture is None:
+            if not Path(self.source).is_file():
+                raise ValueError(
+                    "The local video is no longer available. Reopen the file to review it."
+                )
+            self._capture = cv2.VideoCapture(self.source)
+        if index >= self._LINEAR_PREFIX and (index < self._next or index > self._next + 16):
+            if (
+                not self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+                or self._capture.get(cv2.CAP_PROP_POS_FRAMES) != index
+            ):
+                self.close()
+                raise ValueError("Could not seek to this frame.")
+            self._next = index
+        return self._advance_to(index)
+
+    def _advance_to(self, index: int) -> np.ndarray:
+        while self._next < index:
+            if not self._capture.grab():
+                self.close()
+                raise ValueError("Could not advance to this frame.")
+            self._next += 1
+        ok, frame = self._capture.read()
+        if not ok:
+            self.close()
+            raise ValueError("This frame could not be read. Check the local video.")
+        self._next = index + 1
         return frame
 
 

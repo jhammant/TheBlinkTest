@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from array import array
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -136,6 +137,8 @@ class AnalysisResult:
     detector: str = "Standard"
     scene_cuts: frozenset[int] = frozenset()
     irregular_timing: bool = False
+    # In-memory checks for decoder seek errors. Excluded from CSV exports.
+    frame_checksums: array = field(default_factory=lambda: array("I"), repr=False)
 
     @property
     def person_count(self) -> int:
