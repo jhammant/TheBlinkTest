@@ -222,6 +222,25 @@ def test_strict_gate_applies_to_events_as_well_as_rate(clip, tracked, monkeypatc
     assert normal.measured_seconds - strict.measured_seconds == pytest.approx(5 / 30)
 
 
+@pytest.mark.parametrize(
+    ("available", "name"), [(False, "High confidence"), (True, "High confidence + CNN")]
+)
+def test_strict_result_identifies_the_loaded_classifier(clip, tracked, monkeypatch, available, name):
+    class Classifier:
+        is_available = available
+
+        @staticmethod
+        def predict(crop):
+            assert available
+            return 0.95
+
+    monkeypatch.setattr("blinkcounter.core.video_analyzer.EyeStateClassifier", Classifier)
+
+    result = VideoAnalyzer(high_confidence=True).analyze(clip)
+
+    assert result.detector == name
+
+
 def test_context_pass_stays_inside_the_scene_and_respects_classifier(clip, tracked, monkeypatch):
     class OpenEyes:
         is_available = True

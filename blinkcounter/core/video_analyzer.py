@@ -223,7 +223,7 @@ class VideoAnalyzer:
         if self._detailed:
             detector = "Detailed"
         elif self._strict:
-            detector = "High confidence"
+            detector = "High confidence + CNN" if classifier_active else "High confidence"
         elif classifier_active:
             detector = "CNN"
         return AnalysisResult(

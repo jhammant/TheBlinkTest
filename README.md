@@ -198,7 +198,9 @@ Rates use the time with usable eye measurements. Coverage divides that time
 by the entire clip length. **High confidence only** uses a stricter quality
 gate and requires at least three usable seconds per person. If the optional
 local CNN and PyTorch are present, this mode also uses the CNN to corroborate
-closures. Its weights are not distributed with the app.
+closures. When it loads, the detector label reads **High confidence + CNN** in
+the review, video command and CSV files. Its weights are not distributed with
+the app. The stricter filter can miss real blinks.
 
 The review screen, **Compare**, command line and summary CSV call out
 measurements worth checking. Under 30 usable seconds, a single correction
