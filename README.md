@@ -120,11 +120,14 @@ gate and requires at least three usable seconds per person. If the optional
 local CNN and PyTorch are present, this mode also uses the CNN to corroborate
 closures. Its weights are not distributed with the app.
 
-On nine annotated videos the local detector matched **394 of 469** reference
+On nine development videos the local detector matched **394 of 469** reference
 events with **42 false detections** at ±0.5 s. The previous checkout matched
-331 with 210 false detections on the same inputs. See
-[benchmark details, limitations and reproduction](docs/benchmarks.md).
-No manual edits or model reviews contributed to these numbers.
+331 with 210 false detections on the same inputs. The app's mean absolute
+rate error was **1.29 blinks per minute** across those nine videos. On 20
+short, edited clips the error rose to **14.40** across the 31 of 41 annotated
+face tracks we could match. Check coverage and review short tracks before
+using their rates. These results exclude manual edits and model advice.
+See [benchmark details and reproduction](docs/benchmarks.md).
 
 ## Changes from 0.2.x
 

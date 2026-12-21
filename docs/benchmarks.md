@@ -59,10 +59,45 @@ The change does not affect the ±0.5-second results on this set.
   weakest updated clip was EyeBlink8 11, with 30 matches, 17 extra events
   and 13 misses (F1 0.667). The sample is small. It cannot establish
   performance on unseen people, arbitrary camera angles or edited footage.
-- A separate integration check used one Talking Face eye sequence around
-  40 seconds. Astra suggested a blink in agreement with that annotation.
-  One example cannot establish a model accuracy score or an improvement in
-  detection. No remote request is needed to reproduce the table.
+
+## Blink rates
+
+The app divides the blink count by minutes of usable eye measurements.
+For the nine development videos, the reference rate uses the full duration
+at the encoded frame rate. Each video contributes equally to the mean
+absolute error. Missed blinks and false detections can cancel in a rate.
+
+| Sample | Mean absolute error (blinks/min) | Within 2 blinks/min |
+|---|---:|---:|
+| Whole development videos | 1.29 | 9 of 9 |
+| Complete, non-overlapping minutes in those videos | 1.43 | 31 of 38 |
+| Matched face tracks in 20 additional clips | 14.40 | 4 of 31 |
+
+Using full video duration for both detectors on the nine videos, the mean
+absolute error fell from 3.66 at `a8536db` to 1.44 in the update. For the
+one-minute check, detection ran continuously. Each onset or reference
+center counted once in the minute containing it. We omitted partial minutes.
+
+The last row is a separate stress test on [MPEblink](https://zenodo.org/records/7754768).
+We sampled 20 clips from the 135 sorted numeric test IDs with Python's
+`random.Random(20261221).sample(ids, 20)` and excluded four invalid blink
+intervals. After detection, we associated a track with an annotated person
+if the midpoint between the eyes fell inside their face box in more than
+half its usable frames. We took the longest eligible track by usable time
+for each person and compared its rate to the label count per visible minute.
+Only 31 of 41 annotated tracks had a match. Median usable time was about
+10 seconds, where a single extra blink changes the rate by 6 blinks/min.
+These figures use our rate calculation, separate from MPEblink's official
+evaluation.
+
+## Astra review
+
+Astra agreed with the annotation in a single Talking Face integration check.
+In a separate blinded check, we sent 12 sequences of 17 eye crops each from
+EyeBlink8 where the baseline and update disagreed. Astra correctly classified
+four blinks and five non-blinks and marked three real blinks unclear. This
+small, selected sample cannot establish an improvement in full-video rates.
+The automatic benchmarks require no remote model requests.
 
 ## Run the comparison
 
