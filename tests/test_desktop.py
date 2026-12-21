@@ -396,6 +396,27 @@ def test_undersampled_source_does_not_lower_a_matched_total(window):
     dialog.close()
 
 
+def test_inspect_current_frame_without_a_hint_or_automatic_blink(window):
+    window.demo()
+    result = window.results
+    result.player.seek(200)
+    assert not result.track.dip_frames()
+
+    QTest.keyClick(window.export, Qt.Key.Key_I)
+
+    assert result.player.frame == 200 and 200 in result.sequence.frames
+    assert result.item.status == "Uncounted"
+    assert result.add_dip.isVisible() and not result.next_dip.isVisible()
+    assert result.ask.isEnabled()
+    assert not result.dirty and result.track.count == 6
+    result.player.seek(54)
+    QTest.mouseClick(result.player.inspect, CLICK)
+    assert result.item is result.track.items[0]
+    assert result.events.currentRow() == 0
+    assert result.track.count == 6 and not result.dirty
+    assert not result.add_dip.isVisible()
+
+
 def test_review_trace_dips_without_counting_until_added(window, tmp_path):
     source = demo_result()
     del source.persons[0].blink_events[:2]
@@ -567,6 +588,7 @@ def test_switching_video_preserves_review_state_and_keeps_empty_tracks_usable(wi
     assert result.empty.isVisible()
     assert not result.ask.isEnabled()
     assert not result.player.add_btn.isEnabled()
+    assert not result.player.inspect.isEnabled()
     result.sources.setCurrentIndex(0)
 
     assert result.count.text() == "5"

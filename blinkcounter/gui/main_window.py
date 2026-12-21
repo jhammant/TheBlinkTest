@@ -539,6 +539,7 @@ class MainWindow(QMainWindow):
             "Select an event or drag on the eye-openness trace. Space plays or pauses. "
             "Use ← and → to step by one frame and R to replay a blink. Select any eye crop to see "
             "that frame. Keep or exclude a detection, or add a missed blink. "
+            "Use Inspect (I) to preview a measured frame without adding it. "
             "K keeps a detection and X excludes it, then jumps to the next unchecked blink. "
             "F jumps to an unchecked gap, shallow dip or unusual duration. "
             "D visits the amber rings. These dips stay out of the count until you add a blink. "

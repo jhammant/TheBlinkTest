@@ -33,7 +33,7 @@ def test_dips_have_visible_shoulders_and_never_change_the_measurement(session):
     track.items[0].decision = Decision.KEEP
 
     frames = track.dip_frames()
-    item = track.inspect_dip(frames[0])
+    item = track.inspect_frame(frames[0])
 
     # Ignore the ends, the detection, a plateau repeat and two close minima.
     assert frames == (49, 60, 92)
@@ -61,8 +61,24 @@ def test_no_dip_across_shots_gaps_or_a_downward_glance(session, reason):
             samples[i] = replace(samples[i], ear=0.12)
 
     assert 92 not in track.dip_frames()
-    with pytest.raises(ValueError, match="uncounted dip"):
-        track.inspect_dip(92)
+
+
+def test_inspection_works_without_a_hint_and_reuses_existing_events(session):
+    (track,) = session.tracks
+    track.person.samples[79] = replace(track.person.samples[79], usable=False)
+
+    item = track.inspect_frame(80)
+
+    assert 80 not in track.dip_frames()
+    assert track.inspect_frame(80) is item
+    assert not item.counted
+    assert track.inspect_frame(30) is track.items[0]
+    assert track.inspect_frame(35) is track.items[0]
+    assert track.add(80) is track.inspect_frame(80)
+    assert track.count == 2
+    for frame in (79, 121):
+        with pytest.raises(ValueError, match="both eyes"):
+            track.inspect_frame(frame)
 
 
 @pytest.mark.parametrize(("fps", "step"), [(14.99, 1), (30, 2), (60, 3)])
@@ -76,8 +92,8 @@ def test_dips_require_full_sampling(session, fps, step):
 
 def test_model_advice_is_saved_once_and_only_transfers_to_an_exact_addition(session, tmp_path):
     (track,) = session.tracks
-    item = track.inspect_dip(92)
-    track.inspect_dip(60)
+    item = track.inspect_frame(92)
+    track.inspect_frame(60)
     item.advice = Advice("test-model", "Likely blink", "Reopens", ("open", "closed", "open"))
     item.reviewed_sequence = EyeSequence(b"private", (90, 92, 94))
     path = tmp_path / "events.csv"
@@ -104,4 +120,4 @@ def test_model_advice_is_saved_once_and_only_transfers_to_an_exact_addition(sess
     assert track.minutes()[0].detected == 1
     assert 92 not in track.dip_frames()
     track.items.remove(added)
-    assert track.inspect_dip(92) is item and not item.counted
+    assert track.inspect_frame(92) is item and not item.counted

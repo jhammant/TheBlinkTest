@@ -148,6 +148,7 @@ class ResultsWidget(QWidget):
         left.setSpacing(11)
         self.player = Player()
         self.player.add.connect(self._add)
+        self.player.inspect.clicked.connect(self._inspect_current)
         left.addWidget(self.player, 1)
         left.addWidget(self._chart())
         self.player.position.connect(self.timeline.set_frame)
@@ -170,6 +171,7 @@ class ResultsWidget(QWidget):
             ("X", lambda: self._decide_and_advance(Decision.EXCLUDE)),
             ("F", self._next_flag),
             ("D", self._next_dip),
+            ("I", self._inspect_current),
             ("M", self._by_minute),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
@@ -290,7 +292,7 @@ class ResultsWidget(QWidget):
         box.addLayout(header)
         self.timeline = Timeline()
         self.timeline.seek.connect(self._scrub)
-        self.timeline.inspect_dip.connect(self._show_dip)
+        self.timeline.inspect_dip.connect(self._inspect_frame)
         box.addWidget(self.timeline)
         return panel
 
@@ -363,7 +365,7 @@ class ResultsWidget(QWidget):
             )
             actions.addWidget(control)
         self.add_dip = button("Count this dip", "keep", "plus", TEAL)
-        self.add_dip.setToolTip("Add a manual blink at the selected dip's lowest frame.")
+        self.add_dip.setToolTip("Add a manual blink at the time shown above the eye crops.")
         self.add_dip.clicked.connect(self._add_dip)
         self.next_dip = button("Next dip")
         self.next_dip.clicked.connect(self._next_dip)
@@ -435,7 +437,7 @@ class ResultsWidget(QWidget):
             )
         else:
             message = (
-                "No blinks detected. Check the trace and use Add blink to mark a missed event."
+                "No blinks detected. Choose a frame and use Inspect to check the eye sequence."
             )
         self.empty.setText(message)
         self.events.setCurrentRow(min(index, len(items) - 1))
@@ -467,9 +469,7 @@ class ResultsWidget(QWidget):
                 "Uncounted" if item.decision == Decision.UNCOUNTED else f"EAR {event.ear_value:.3f}"
             )
             self.selected.setText(f"{clock_text(event.peak)}   {detail}")
-            self.selected.setToolTip(
-                f"Eye aspect ratio at the lowest point is {event.ear_value:.3f}."
-            )
+            self.selected.setToolTip(f"Eye aspect ratio at this frame is {event.ear_value:.3f}.")
             try:
                 self.sequence = self.item.reviewed_sequence or eye_sequence(
                     self.track,
@@ -504,17 +504,19 @@ class ResultsWidget(QWidget):
         self.next_flag.setText(f"Next flag ({len(flags)})")
         dips = track.dip_frames() if track else ()
         inspecting = bool(item and item.decision == Decision.UNCOUNTED)
+        frame = round(item.event.peak * track.video.fps) if inspecting else None
+        at_dip = frame in dips
         self.seek_hint.setVisible(not dips)
         self.dips.setVisible(bool(dips))
-        if inspecting:
-            frame = round(item.event.peak * track.video.fps)
+        if at_dip:
             self.dips.setText(f"○  Dip {dips.index(frame) + 1} of {len(dips)}")
         else:
             self.dips.setText(f"○  Review dips ({len(dips)})")
         self.keep.setVisible(not inspecting)
         self.exclude.setVisible(not inspecting)
         self.add_dip.setVisible(inspecting)
-        self.next_dip.setVisible(inspecting and len(dips) > 1)
+        self.add_dip.setText("Count this dip" if at_dip else "Count as blink")
+        self.next_dip.setVisible(inspecting and len(dips) > int(at_dip))
         self.reset.setVisible(not inspecting)
         self.keep.setEnabled(bool(item and not item.manual))
         self.replay.setEnabled(bool(item))
@@ -528,9 +530,7 @@ class ResultsWidget(QWidget):
             self.advice.setText(f"{item.advice.verdict}. {item.advice.evidence}")
             self.advice.setToolTip(f"{item.advice.model}   " + " → ".join(item.advice.states))
         elif inspecting:
-            self.advice.setText(
-                "Check for a blink, a glance or tracking noise. This dip is uncounted."
-            )
+            self.advice.setText("Check for a closure and reopening. The count is unchanged.")
             self.advice.setToolTip("")
         else:
             self.advice.setText("Preview the eye crops before sending. You decide what counts.")
@@ -555,13 +555,25 @@ class ResultsWidget(QWidget):
         if self.item and self.item.decision == Decision.UNCOUNTED:
             current = round(self.item.event.peak * self.track.video.fps)
             frame = next((f for f in frames if f > current), frames[0])
-        self._show_dip(frame)
+        self._inspect_frame(frame)
 
-    def _show_dip(self, frame: int) -> None:
+    def _inspect_current(self) -> None:
+        if self.player.inspect.isEnabled():
+            self._inspect_frame(self.player.frame)
+
+    def _inspect_frame(self, frame: int) -> None:
+        if not self.track:
+            return
+        try:
+            item = self.track.inspect_frame(frame)
+        except ValueError as exc:
+            self._message(str(exc))
+            return
+        row = -1 if item.decision == Decision.UNCOUNTED else self.track.items.index(item)
         self.events.blockSignals(True)
-        self.events.setCurrentRow(-1)
+        self.events.setCurrentRow(row)
         self.events.blockSignals(False)
-        self._preview(self.track.inspect_dip(frame))
+        self._preview(item)
 
     def _add_dip(self) -> None:
         if self.item and self.item.decision == Decision.UNCOUNTED:

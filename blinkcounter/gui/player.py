@@ -211,7 +211,7 @@ class Player(QWidget):
         self.view = Viewport()
         layout.addWidget(self.view, 1)
         controls = QHBoxLayout()
-        controls.setSpacing(4)
+        controls.setSpacing(3)
         self.play = button("", "primary", "play")
         self.play.setAccessibleName("Play or pause")
         self.play.setToolTip("Play or pause (Space)")
@@ -227,7 +227,7 @@ class Player(QWidget):
         self.time = label("", "caption")
         self.time.setMinimumWidth(130)
         self.speed = Selector()
-        self.speed.setFixedWidth(100)
+        self.speed.setFixedWidth(90)
         self.speed.setAccessibleName("Playback speed")
         for speed in (0.25, 0.5, 1.0, 2.0):
             self.speed.addItem(f"{speed:g}×", speed)
@@ -238,13 +238,18 @@ class Player(QWidget):
         self.zoom.setAccessibleName("Toggle eye close-up")
         self.zoom.setCheckable(True)
         self.zoom.toggled.connect(self._set_zoom)
+        self.inspect = button("Inspect", "ghost")
+        self.inspect.setAccessibleName("Inspect current eye sequence without counting a blink")
+        self.inspect.setToolTip("Preview the eyes around this frame without adding a blink (I)")
+        for control in (prev, after, self.zoom, self.inspect):
+            control.setStyleSheet("padding: 5px 5px;")
         self.add_btn = button("Add blink", "", "plus")
         self.add_btn.setToolTip("Mark a missed blink at this frame")
         self.add_btn.clicked.connect(lambda: self.add.emit(self.frame))
         for control in (prev, self.play, after, self.time):
             controls.addWidget(control)
         controls.addStretch()
-        for control in (self.speed, self.zoom, self.add_btn):
+        for control in (self.speed, self.zoom, self.inspect, self.add_btn):
             controls.addWidget(control)
         layout.addLayout(controls)
 
@@ -321,7 +326,9 @@ class Player(QWidget):
             self.view.message = str(error)
             self.view.image = QImage()
         self.view.update()
-        self.add_btn.setEnabled(bool(sample and sample.usable and not self.view.message))
+        usable = bool(sample and sample.usable and not self.view.message)
+        self.add_btn.setEnabled(usable)
+        self.inspect.setEnabled(usable)
         self.time.setText(
             f"{clock_text(self.frame / self.fps)}  /  {clock_text((self.reader.last + 1) / self.fps, False)}"
         )

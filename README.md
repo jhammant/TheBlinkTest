@@ -74,6 +74,9 @@ platform, use the default install with `.[gui]`.
    choose **Count this dip** to mark a manual blink at the selected low point.
    **Next dip** leaves the count alone. The player’s **Add blink** button
    marks the frame currently on screen.
+   To check any measured frame, pause there and choose **Inspect** or press
+   **I**. This opens the eye sequence without adding a blink. If an event
+   already covers that frame, the reviewer selects it.
 4. Use **Next flag** to inspect a shallow dip, a brief closure, a slow return
    or a tracking gap. Flags are review hints. **Keep** confirms a detection,
    **Exclude** removes it from the count, and undo restores the original entry.
@@ -107,9 +110,10 @@ with an account that can use a vision-capable model. The default is
 `gpt-6.3-astra`. Set `THEBLINKTEST_MODEL` to a different available Codex
 vision model ID if needed. The app never switches providers on failure.
 
-1. Select a detection or an uncounted dip. Choose **Review with Astra** and
-   inspect the exact image. Cancel if the
-   crops include the wrong person or anything you do not want to send.
+1. Select a detection, an amber ring or use **Inspect** at the frame you
+   want to check. Choose **Review with Astra** and inspect the exact image.
+   Cancel if the crops include the wrong person or anything you do not want
+   to send.
 2. **Send eye crops** starts one [non-interactive Codex request](https://developers.openai.com/codex/noninteractive/)
    using your account quota. The app attaches a single numbered image of
    five to nine eye crops and their times relative to the selected frame.
@@ -122,7 +126,7 @@ vision model ID if needed. The app never switches providers on failure.
 4. **View Astra review** reopens the original sheet locally. Click a labeled
    crop to inspect that frame in the player. The event CSV pairs the ordered
    frame numbers with the returned eye states. It contains no images.
-   A reviewed dip that you leave uncounted is saved as `Trace` with
+   A reviewed frame that you leave uncounted is saved as `Trace` with
    `Counted=0`. Adding that exact frame carries its review into a single
    `Manual` row. Browsing dips locally adds no rows.
 

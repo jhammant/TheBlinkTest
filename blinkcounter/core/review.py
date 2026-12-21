@@ -113,11 +113,20 @@ class ReviewTrack:
                 marked.update(range(frame - margin, frame + margin + 1))
         return tuple(frame for frame in self._dip_frames if frame not in marked)
 
-    def inspect_dip(self, frame: int) -> ReviewItem:
-        """Create a peak-only preview, separate from the editable event list."""
+    def _covering(self, frame: int) -> ReviewItem | None:
+        time = frame / self.video.fps
+        for item in self.items:
+            if item.event.timestamp - 0.08 <= time <= item.event.end + 0.08:
+                return item
+        return None
+
+    def inspect_frame(self, frame: int) -> ReviewItem:
+        """Reopen an existing event or inspect this frame without marking a blink."""
         sample = self.sample_at(frame)
-        if not sample or frame not in self.dip_frames():
-            raise ValueError("Choose an uncounted dip in the current track.")
+        if not sample or not sample.usable:
+            raise ValueError("Choose a frame where both eyes could be measured.")
+        if item := self._covering(frame):
+            return item
         if frame not in self._inspections:
             time = frame / self.video.fps
             event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
@@ -296,10 +305,8 @@ class ReviewTrack:
         if not sample or not sample.usable:
             raise ValueError("Choose a frame where both eyes could be measured.")
         time = frame / self.video.fps
-        for item in self.items:
-            event = item.event
-            if event.timestamp - 0.08 <= time <= event.end + 0.08:
-                raise ValueError("An event already covers this frame. Select it in the list.")
+        if self._covering(frame):
+            raise ValueError("An event already covers this frame. Select it in the list.")
         if frame in self._inspections:
             # Carry advice forward only for the exact frame the user reviewed.
             item = replace(self._inspections[frame], decision=Decision.KEEP)
