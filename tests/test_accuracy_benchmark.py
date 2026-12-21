@@ -1,12 +1,14 @@
 """Comprehensive blink detection accuracy benchmark.
 
-Runs against multiple test videos with known or expected results.
+Optional local smoke tests. Set BLINKCOUNTER_TEST_DIR to the directory of clips.
+The screen counter is another algorithm, not a human annotation.
 Use: python -m pytest tests/test_accuracy_benchmark.py -v -s
 """
 
 import os
 import tempfile
 import time
+from contextlib import ExitStack
 
 import cv2
 import pytest
@@ -17,7 +19,7 @@ from blinkcounter.core.video_analyzer import VideoAnalyzer
 # Configuration
 # ---------------------------------------------------------------------------
 
-TEST_DIR = "/tmp/blinkcounter_test"
+TEST_DIR = os.environ.get("BLINKCOUNTER_TEST_DIR", "/tmp/blinkcounter_test")
 MAX_DURATION_SECONDS = 180  # trim videos longer than 3 minutes
 
 # Test video paths — these are local files, not included in the repo.
@@ -36,40 +38,30 @@ VIDEO_INTERVIEW = os.path.join(TEST_DIR, "interview_multi_person.mp4")
 # ---------------------------------------------------------------------------
 
 
-def trim_video_if_needed(video_path: str, max_seconds: float) -> str:
-    """Return *video_path* unchanged if short enough, else create a trimmed copy."""
-    cap = cv2.VideoCapture(video_path)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duration = total_frames / fps
-    cap.release()
+def trim_video_if_needed(video_path: str, max_seconds: float, directory: str) -> str:
+    """Keep short clips intact. Write any temporary excerpt into the caller's directory."""
+    with ExitStack() as resources:
+        cap = cv2.VideoCapture(video_path)
+        resources.callback(cap.release)
+        if not cap.isOpened():
+            raise ValueError(f"Could not open benchmark video {video_path}")
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total_frames <= max_seconds * fps:
+            return video_path
 
-    if duration <= max_seconds:
-        return video_path
-
-    max_frames = int(max_seconds * fps)
-    suffix = os.path.splitext(video_path)[1]
-    fd, tmp_path = tempfile.mkstemp(suffix=suffix)
-    os.close(fd)
-
-    cap = cv2.VideoCapture(video_path)
-    fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    writer = cv2.VideoWriter(tmp_path, fourcc, fps, (width, height))
-
-    count = 0
-    while count < max_frames:
-        ret, frame = cap.read()
-        if not ret:
-            break
-        writer.write(frame)
-        count += 1
-
-    cap.release()
-    writer.release()
-    print(f"  [trimmed {duration:.0f}s -> {max_seconds:.0f}s -> {tmp_path}]")
-    return tmp_path
+        tmp_path = os.path.join(directory, "excerpt.mp4")
+        size = (int(cap.get(cv2.CAP_PROP_FRAME_WIDTH)), int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT)))
+        writer = cv2.VideoWriter(tmp_path, cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+        resources.callback(writer.release)
+        if not writer.isOpened():
+            raise OSError(f"Could not create benchmark excerpt at {tmp_path}")
+        for index in range(int(max_seconds * fps)):
+            ok, frame = cap.read()
+            if not ok:
+                raise ValueError(f"Could not decode frame {index} of {video_path}")
+            writer.write(frame)
+        return tmp_path
 
 
 def get_primary_person(result):
@@ -88,21 +80,13 @@ def run_analysis(analyzer, video_path, label):
     print(f"Analyzing: {label}")
     print(f"  File: {video_path}")
 
-    effective_path = trim_video_if_needed(video_path, MAX_DURATION_SECONDS)
-    is_trimmed = effective_path != video_path
+    with tempfile.TemporaryDirectory() as directory:
+        effective_path = trim_video_if_needed(video_path, MAX_DURATION_SECONDS, directory)
+        t0 = time.perf_counter()
+        result = analyzer.analyze(effective_path)
+        elapsed = time.perf_counter() - t0
 
-    cap = cv2.VideoCapture(effective_path)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    duration = total_frames / fps
-    cap.release()
-
-    print(f"  Duration: {duration:.1f}s | FPS: {fps:.1f} | Frames: {total_frames}")
-
-    t0 = time.time()
-    result = analyzer.analyze(effective_path)
-    elapsed = time.time() - t0
-
+    print(f"  Duration: {result.duration_seconds:.1f}s | FPS: {result.fps:.1f}")
     throughput = result.frames_processed / elapsed if elapsed > 0 else 0
     print(f"  Processing time: {elapsed:.1f}s | Throughput: {throughput:.1f} fps")
     print(f"  Persons detected: {result.person_count}")
@@ -117,11 +101,36 @@ def run_analysis(analyzer, video_path, label):
             f"= {p.blinks_per_minute:.1f} bpm [{p.classification.value}]"
         )
 
-    # Clean up trimmed temp file
-    if is_trimmed and os.path.exists(effective_path):
-        os.unlink(effective_path)
-
     return result, elapsed
+
+
+def test_failed_validation_cleans_up_excerpt(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    source = tmp_path / "long.mp4"
+    source.touch()
+    cap = Mock()
+    cap.get.side_effect = {
+        cv2.CAP_PROP_FPS: 1,
+        cv2.CAP_PROP_FRAME_COUNT: 181,
+        cv2.CAP_PROP_FRAME_WIDTH: 16,
+        cv2.CAP_PROP_FRAME_HEIGHT: 16,
+    }.__getitem__
+    cap.read.return_value = True, object()
+    writer = Mock()
+    monkeypatch.setattr(cv2, "VideoCapture", lambda path: cap)
+    monkeypatch.setattr(cv2, "VideoWriter", lambda *args: writer)
+    failing = Mock()
+    failing.analyze.side_effect = ValueError("bad frame")
+
+    with pytest.raises(ValueError, match="bad frame"):
+        run_analysis(failing, str(source), "long")
+
+    cap.release.assert_called_once()
+    writer.release.assert_called_once()
+    assert writer.write.call_count == 180
+    assert source.exists()
+    assert not os.path.exists(os.path.dirname(failing.analyze.call_args.args[0]))
 
 
 # ---------------------------------------------------------------------------
@@ -147,20 +156,20 @@ _cached_results: dict[str, dict] = {}
 class TestBlinkAccuracy:
     """Blink detection accuracy tests against known videos."""
 
-    # -- Ground truth: Eye Blink Rate Counter (expect 25-27 actual) ---------
+    # -- Eye Blink Rate Counter (screen increments) ---------
 
     @pytest.mark.skipif(
         not os.path.exists(VIDEO_GROUND_TRUTH),
         reason=f"Video not found: {VIDEO_GROUND_TRUTH}",
     )
     def test_ground_truth_accuracy(self, analyzer):
-        """Ground truth video should detect blinks (known 25-27 actual blinks).
+        """The screen recording should yield a nontrivial count.
 
         Current detector under-counts due to strict quality filtering.
         We assert a minimum detection floor and track for improvement.
         """
         result, elapsed = run_analysis(
-            analyzer, VIDEO_GROUND_TRUTH, "Ground Truth - Eye Blink Rate Counter"
+            analyzer, VIDEO_GROUND_TRUTH, "Reference - Eye Blink Rate Counter"
         )
         primary = get_primary_person(result)
 
@@ -172,7 +181,7 @@ class TestBlinkAccuracy:
         blinks = primary.blink_count
         rate = primary.blinks_per_minute
         print(f"\n  >> Ground truth: {blinks} blinks, {rate:.1f} bpm")
-        print("  >> Known actual blinks: 25-27 (detector under-counts)")
+        print("  >> Reference counter showed 27 increments")
 
         _cached_results["ground_truth"] = {
             "video": "Eye Blink Rate Counter",
@@ -202,16 +211,18 @@ class TestBlinkAccuracy:
         )
         primary = get_primary_person(result)
 
-        blinks = primary.blink_count if primary else 0
-        rate = primary.blinks_per_minute if primary else 0.0
+        assert primary is not None, "No person detected in challenge video"
+        assert primary.measured_seconds >= 5, "Too little usable time to check for false positives"
+        blinks = primary.blink_count
+        rate = primary.blinks_per_minute
         print(f"\n  >> Zero Blinks: {blinks} blinks, {rate:.1f} bpm")
 
         _cached_results["zero_blinks"] = {
             "video": "Zero Blinks Subject",
             "blinks": blinks,
             "bpm": rate,
-            "classification": primary.classification.value if primary else "-",
-            "visible_s": primary.total_visible_duration if primary else 0,
+            "classification": primary.classification.value,
+            "visible_s": primary.total_visible_duration,
             "time_s": elapsed,
         }
 

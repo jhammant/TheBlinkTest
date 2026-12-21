@@ -5,7 +5,7 @@ import pytest
 
 from blinkcounter.core.face_tracker import FaceTracker, _TrackedFace
 from blinkcounter.core.models import AnalysisResult, BlinkEvent, EyeSample, Person
-from run_multi_dataset_validation import analyze_subject, match_blinks
+from run_multi_dataset_validation import analyze_subject, match_blinks, rate_summary
 
 
 def face(label, offset, frame):
@@ -98,6 +98,74 @@ def test_validation_uses_actual_fps_and_counts_missed_tracks(monkeypatch):
 
     assert (match["tp"], match["fp"], match["fn"]) == (1, 0, 0)
     assert (missed["tp"], missed["fp"], missed["fn"]) == (0, 0, 1)
+    assert match["bpm_reference"] == missed["bpm_reference"] == 6
+    assert match["bpm_detected"] is missed["bpm_detected"] is None
+
+
+def test_validation_measures_rate_error_separately_from_event_matches(monkeypatch):
+    from blinkcounter.core.video_analyzer import VideoAnalyzer
+
+    person = face("A", 0, 120)
+    person.analyzable_duration = 30.0
+    result = AnalysisResult("sample", 60, 25, 1500, [person])
+    monkeypatch.setattr(VideoAnalyzer, "analyze", lambda *args: result)
+
+    measured = analyze_subject("sample", [100, 120, 132, 155])
+    result.persons.clear()
+    missing = analyze_subject("sample", [100])
+    summary = rate_summary([measured, missing])
+
+    assert measured["bpm_detected"] == 2
+    assert measured["bpm_reference"] == 4
+    assert missing["bpm_absolute_error"] is None
+    assert summary == {"rates_available": 1, "bpm_mean_absolute_error": 2, "rates_within_two": 1}
+    assert rate_summary([missing])["bpm_mean_absolute_error"] is None
+
+
+def test_validation_runs_against_previous_detector_signature(monkeypatch):
+    from types import SimpleNamespace
+
+    from blinkcounter.core import video_analyzer
+
+    person = SimpleNamespace(
+        total_visible_duration=10.0, analyzable_duration=10.0, blinks_per_minute=0, blink_events=[]
+    )
+
+    class Previous:
+        def __init__(self, use_cnn=False):
+            assert not use_cnn
+
+        def analyze(self, path, progress):
+            return AnalysisResult(path, 10, 30, 300, [person])
+
+    monkeypatch.setattr(video_analyzer, "VideoAnalyzer", Previous)
+
+    result = analyze_subject("sample", [])
+
+    assert result["bpm_detected"] == result["bpm_absolute_error"] == 0
+
+
+def test_validation_reports_missing_model_and_preserves_previous_output(
+    tmp_path, monkeypatch, capsys
+):
+    import sys
+
+    import run_multi_dataset_validation as validation
+    from blinkcounter.services import landmarker
+
+    previous = tmp_path / "scores.json"
+    previous.write_text("previous report")
+    monkeypatch.setattr(landmarker, "has_mediapipe", lambda: True)
+    monkeypatch.setattr(landmarker, "_CACHE", tmp_path / "absent")
+    monkeypatch.setattr(landmarker, "_CHECKOUT", tmp_path / "absent")
+    monkeypatch.setattr(sys, "argv", ["validate", "--detailed", "--output", str(previous)])
+
+    with pytest.raises(SystemExit) as stopped:
+        validation.main()
+
+    assert stopped.value.code == 2
+    assert "setup-detailed" in capsys.readouterr().err
+    assert previous.read_text() == "previous report"
 
 
 @pytest.mark.parametrize("start", [0, 166, 12748, 108000])

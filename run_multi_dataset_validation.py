@@ -15,6 +15,7 @@ import argparse
 import json
 import math
 from pathlib import Path
+from statistics import mean
 
 
 def load_ubfc_annotations(annotation_dir: str) -> dict[str, list[int]]:
@@ -199,7 +200,9 @@ def analyze_subject(
     """Run blink detection on a video and compare against ground truth."""
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
-    analyzer = VideoAnalyzer(use_cnn=use_cnn, detailed=detailed)
+    # This same evaluator also runs against releases predating Detailed mode.
+    options = {"detailed": True} if detailed else {}
+    analyzer = VideoAnalyzer(use_cnn=use_cnn, **options)
     result = analyzer.analyze(video_path, lambda v, m="": None)
 
     main = max(result.persons, key=lambda p: p.total_visible_duration, default=None)
@@ -209,10 +212,40 @@ def analyze_subject(
     metrics = match_blinks(detected_timestamps, gt_timestamps, tolerance)
     metrics["fps"] = result.fps
     metrics["frames_processed"] = result.frames_processed
-    metrics["bpm_detected"] = main.blinks_per_minute if main else None
+    detected_rate = None
+    if main is not None:
+        if hasattr(main, "measured_seconds"):
+            from blinkcounter.core.review import ReviewTrack
+
+            detected_rate = ReviewTrack(result, main).rate
+        elif max(main.analyzable_duration, main.total_visible_duration) >= 1:
+            detected_rate = main.blinks_per_minute
+    duration = result.duration_seconds
+    reference_rate = 60 * len(gt_frames) / duration if duration > 0 else None
+    metrics["duration_seconds"] = duration
+    metrics["bpm_reference"] = reference_rate
+    metrics["bpm_detected"] = detected_rate
+    metrics["bpm_absolute_error"] = (
+        abs(detected_rate - reference_rate)
+        if detected_rate is not None and reference_rate is not None
+        else None
+    )
     metrics["visible_seconds"] = main.total_visible_duration if main else 0.0
     metrics["analyzable_seconds"] = main.analyzable_duration if main else 0.0
     return metrics
+
+
+def rate_summary(rows: list[dict]) -> dict:
+    """Weight each measured clip equally and keep unmeasured clips in the denominator."""
+    errors = [r["bpm_absolute_error"] for r in rows if r["bpm_absolute_error"] is not None]
+    print(f"  Rates available for {len(errors)}/{len(rows)} clips")
+    if errors:
+        print(f"  Mean absolute error {mean(errors):.2f} blinks/min")
+    return {
+        "rates_available": len(errors),
+        "bpm_mean_absolute_error": mean(errors) if errors else None,
+        "rates_within_two": sum(error <= 2 + 1e-9 for error in errors),
+    }
 
 
 def run_dataset(
@@ -271,6 +304,7 @@ def run_dataset(
             "use_cnn": use_cnn,
             "detailed": detailed,
             "subjects": len(all_metrics),
+            **rate_summary(all_metrics),
             "per_subject": all_metrics,
         }
 
@@ -301,6 +335,13 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.tolerance) or args.tolerance < 0:
         parser.error("Tolerance must be finite and non-negative.")
+    if args.detailed:
+        from blinkcounter.services.landmarker import SetupError, load_model
+
+        try:
+            load_model()
+        except SetupError as exc:
+            parser.error(str(exc))
 
     results = {}
 
@@ -360,6 +401,7 @@ def main():
         print(f"{'=' * 70}")
         print(f"  TP={grand_tp} FP={grand_fp} FN={grand_fn}")
         print(f"  Precision={p:.3f} Recall={r:.3f} F1={f1:.3f}")
+        rate_summary([row for dataset in results.values() for row in dataset["per_subject"]])
         print(f"{'=' * 70}")
 
     # Save results
