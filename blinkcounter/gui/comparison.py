@@ -5,7 +5,7 @@ from __future__ import annotations
 from math import ceil
 from pathlib import Path
 
-from PyQt6.QtCore import QRectF, QSize, Qt
+from PyQt6.QtCore import QRectF, QSignalBlocker, QSize, Qt
 from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import (
     QAbstractItemView,
@@ -166,37 +166,67 @@ class MinuteDialog(QDialog):
 
 
 class Comparison(QDialog):
-    def __init__(self, session: ReviewSession, parent: QWidget) -> None:
+    def __init__(
+        self, session: ReviewSession, parent: QWidget, current: ReviewTrack | None = None
+    ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Compare measurements")
-        self.resize(940, 490)
+        self.resize(980, 520)
         self.session = session
+        multiple = len({t.video.video_source for t in session.tracks}) > 1
+        self._items: dict[ReviewTrack, QTableWidgetItem] = {}
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
         layout.setContentsMargins(22, 22, 22, 22)
         layout.addWidget(label("Compare measurements", "heading"))
         layout.addWidget(
             label(
-                "Matches are estimates based on face similarity. Select a row to check the footage.",
+                "Check one track per video to combine rates. Use Review track to verify suggested matches."
+                if multiple
+                else "Select a row and choose Review track to check the footage.",
                 "copy",
                 wrap=True,
             )
         )
         self.table = table = _measurement_table(
             len(session.tracks),
-            ["Match", "Video", "Track", "Blinks", "Per minute", "Usable (s)", "Rate check"],
+            [
+                "Use · Suggestion" if multiple else "Face",
+                "Video",
+                "Track",
+                "Blinks",
+                "Per minute",
+                "Usable (s)",
+                "Rate check",
+            ],
         )
+        table.setAccessibleName("Compare blink rates")
+        table.setTextElideMode(Qt.TextElideMode.ElideMiddle)
+        # Keep source names legible when the dialog is narrower than its columns.
+        table.horizontalHeader().setMinimumSectionSize(96)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(0, 128)
+        table.setColumnWidth(0, 162 if multiple else 96)
         table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(4, 156)
+        table.setColumnWidth(4, 142)
         maximum = max((t.rate or 0 for t in session.tracks), default=1)
         table.setItemDelegateForColumn(4, RateBar(maximum, table))
         for row, track in enumerate(session.tracks):
             person = track.person
-            match = QTableWidgetItem(session.match_label(track))
+            match = QTableWidgetItem(session.match_label(track) or ("—" if multiple else ""))
             match.setData(Qt.ItemDataRole.UserRole, row)
+            self._items[track] = match
+            if multiple:
+                match.setCheckState(
+                    Qt.CheckState.Checked
+                    if session.in_comparison(track)
+                    else Qt.CheckState.Unchecked
+                )
+                match.setToolTip(
+                    "Check to include this track. It replaces any other track from this video."
+                )
+            else:
+                match.setFlags(match.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
             if person.face_thumbnail is not None:
                 match.setIcon(QIcon(QPixmap.fromImage(bgr_image(person.face_thumbnail))))
             table.setItem(row, 0, match)
@@ -225,16 +255,21 @@ class Comparison(QDialog):
             table.setItem(row, 6, note)
         table.setSortingEnabled(True)
         table.sortItems(0, Qt.SortOrder.AscendingOrder)
-        table.selectRow(0)
-        table.cellDoubleClicked.connect(self.accept)
+        if current in self._items:
+            table.setCurrentItem(self._items[current])
+        else:
+            table.selectRow(0)
+        table.cellDoubleClicked.connect(self._open_track)
         layout.addWidget(table)
         self.total = label("", "bold", wrap=True)
         layout.addWidget(self.total)
         self.rate_note = label("", "rateNote", wrap=True)
         layout.addWidget(self.rate_note)
-        table.currentCellChanged.connect(self._update_total)
-        self._update_total()
         actions = QHBoxLayout()
+        self.clear_checks = button("Clear checks", "ghost")
+        self.clear_checks.clicked.connect(self._clear_checks)
+        self.clear_checks.setVisible(multiple)
+        actions.addWidget(self.clear_checks)
         actions.addStretch()
         close = button("Close")
         close.clicked.connect(self.reject)
@@ -243,20 +278,56 @@ class Comparison(QDialog):
         view.clicked.connect(self.accept)
         actions.addWidget(view)
         layout.addLayout(actions)
+        table.currentCellChanged.connect(self._update_total)
+        table.itemChanged.connect(self._check_changed)
+        self._update_total()
+
+    def _open_track(self, row: int, column: int) -> None:
+        # Double-clicking a checkbox must not navigate away.
+        if column or not self.table.item(row, 0).flags() & Qt.ItemFlag.ItemIsUserCheckable:
+            self.accept()
+
+    def _check_changed(self, item: QTableWidgetItem) -> None:
+        if item.column() != 0:
+            return
+        track = self.session.tracks[item.data(Qt.ItemDataRole.UserRole)]
+        source = track.video.video_source
+        if item.checkState() == Qt.CheckState.Checked:
+            previous = self.session.comparison.get(source)
+            if previous is not None and previous is not track:
+                with QSignalBlocker(self.table):
+                    self._items[previous].setCheckState(Qt.CheckState.Unchecked)
+            self.session.comparison[source] = track
+        elif self.session.in_comparison(track):
+            del self.session.comparison[source]
+        self._update_total()
+
+    def _clear_checks(self) -> None:
+        with QSignalBlocker(self.table):
+            for track in self.session.comparison.values():
+                self._items[track].setCheckState(Qt.CheckState.Unchecked)
+        self.session.comparison.clear()
+        self._update_total()
 
     def _update_total(self) -> None:
         if self.table.currentRow() < 0:
             return
         selected = self.session.tracks[self.selected_index()]
-        name = self.session.match_label(selected)
-        group = self.session.matched_tracks(selected)
+        checked = list(self.session.comparison.values())
+        self.clear_checks.setEnabled(bool(checked))
+        name = "Checked tracks" if checked else "Selected row"
+        group = checked or [selected]
         # Only pool rows with a rate. A measured zero still contributes its time.
         usable = [track for track in group if track.rate is not None]
         clips = "1 clip" if len(group) == 1 else f"{len(group)} clips"
-        notes = list(selected.rate_notes)
+        notes = []
+        if selected.rate_notes:
+            prefix = "Selected row · " if checked else ""
+            notes.append(prefix + " ".join(selected.rate_notes))
         if len(usable) < len(group):
             clips = f"{len(usable)} of {clips}"
-            notes.append("The combined rate excludes rows marked “No rate”.")
+            if checked:
+                notes.append("The combined rate excludes rows marked “No rate”.")
         if usable:
             count = sum(track.count for track in usable)
             seconds = sum(track.person.measured_seconds for track in usable)
@@ -266,9 +337,10 @@ class Comparison(QDialog):
             )
         else:
             result = "Rate unavailable"
-        self.total.setText(f"{name}    {clips} used    {result}")
+        used = f"{clips} used    " if usable or checked else ""
+        self.total.setText(f"{name}    {used}{result}")
         if any(t is not selected and t.rate_notes for t in usable):
-            notes.append("Another clip in this total needs review.")
+            notes.append("A checked clip needs review.")
         self.rate_note.setText(" ".join(notes))
         self.rate_note.setVisible(bool(notes))
 

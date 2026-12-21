@@ -12,7 +12,6 @@ from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING, TextIO
 
-from blinkcounter.constants import CONSECUTIVE_FRAMES_FOR_BLINK, MAX_BLINK_DURATION_MS
 from blinkcounter.core.local_blinks import continuous_runs, inspection_frames
 from blinkcounter.core.models import AnalysisResult, BatchResult, BlinkEvent, EyeSample, Person
 
@@ -209,8 +208,7 @@ class ReviewTrack:
 
     @property
     def can_sample_blink(self) -> bool:
-        """Two low samples and a reopening must fit inside the duration limit."""
-        return self.video.sample_fps * MAX_BLINK_DURATION_MS >= 1000 * CONSECUTIVE_FRAMES_FOR_BLINK
+        return self.video.can_sample_blink
 
     @cached_property
     def _track_eye_notes(self) -> tuple[str, ...]:
@@ -247,10 +245,7 @@ class ReviewTrack:
 
     @property
     def rate(self) -> float | None:
-        return self._rate(self.count, self.person.measured_seconds)
-
-    def _rate(self, count: int, seconds: float) -> float | None:
-        return 60 * count / seconds if seconds >= 1 and self.can_sample_blink else None
+        return self.video.rate_for(self.count, self.person.measured_seconds)
 
     def minutes(self) -> list[MinuteRate]:
         """Split usable time at exact minute boundaries without restarting detection."""
@@ -290,7 +285,7 @@ class ReviewTrack:
                     seconds,
                     detected[index],
                     counts[index],
-                    self._rate(counts[index], seconds),
+                    video.rate_for(counts[index], seconds),
                     notes,
                 )
             )
@@ -335,9 +330,13 @@ class ReviewSession:
         self.tracks = [
             ReviewTrack(video, person) for video in self.videos for person in video.persons
         ]
+        # A candidate match never adds a track to a user's comparison.
+        self.comparison: dict[str, ReviewTrack] = {}
         self.matches = {}
         if isinstance(result, BatchResult):
             for group in result.matched_persons:
+                if len(group.per_video_ids) < 2:
+                    continue
                 for source, person_id in group.per_video_ids.items():
                     self.matches[source, person_id] = group.label
 
@@ -345,18 +344,11 @@ class ReviewSession:
         return [track for track in self.tracks if track.video is video]
 
     def match_label(self, track: ReviewTrack) -> str:
-        return self.matches.get((track.video.video_source, track.person.id), track.person.label)
+        """A cross-video suggestion. Local person labels can repeat in unrelated clips."""
+        return self.matches.get((track.video.video_source, track.person.id), "")
 
-    def matched_tracks(self, track: ReviewTrack) -> list[ReviewTrack]:
-        """Local labels are reused across files. Only pool explicit matches."""
-        group = self.matches.get((track.video.video_source, track.person.id))
-        if group is None:
-            return [track]
-        return [
-            other
-            for other in self.tracks
-            if self.matches.get((other.video.video_source, other.person.id)) == group
-        ]
+    def in_comparison(self, track: ReviewTrack) -> bool:
+        return self.comparison.get(track.video.video_source) is track
 
     def _open_csv(self, path: Path) -> TextIO:
         if path.suffix.lower() != ".csv":
@@ -377,7 +369,7 @@ class ReviewSession:
                 [
                     "Video Source",
                     "Person",
-                    "Match",
+                    "Suggested match",
                     "Start (s)",
                     "End (s)",
                     "Detected",
@@ -420,7 +412,7 @@ class ReviewSession:
                     [
                         "Video Source",
                         "Person",
-                        "Match",
+                        "Suggested match",
                         "Origin",
                         "Onset (s)",
                         "Peak (s)",
@@ -444,7 +436,7 @@ class ReviewSession:
                     [
                         "Video Source",
                         "Person",
-                        "Match",
+                        "Suggested match",
                         "Detected",
                         "Total Blinks",
                         "Blinks/Min",
@@ -455,6 +447,7 @@ class ReviewSession:
                         "Samples/s",
                         "Rate notes",
                         "Detector",
+                        "Selected for comparison",
                     ]
                 )
                 # Preserve failed measurements in a batch. Blank counts and
@@ -476,6 +469,7 @@ class ReviewSession:
                                 f"{video.sample_fps:.3f}",
                                 "No face track to measure.",
                                 _safe_cell(video.detector),
+                                "",
                             ]
                         )
             for track in self.tracks:
@@ -498,6 +492,7 @@ class ReviewSession:
                             f"{video.sample_fps:.3f}",
                             " ".join(track.rate_notes),
                             _safe_cell(video.detector),
+                            int(self.in_comparison(track)) if self.comparison else "",
                         ]
                     )
                     continue

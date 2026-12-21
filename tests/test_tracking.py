@@ -20,6 +20,29 @@ def face(label, offset, frame):
     )
 
 
+def test_batch_rates_omit_unmeasurable_tracks_but_retain_measured_zero():
+    from blinkcounter.core.batch_analyzer import BatchAnalyzer
+
+    videos = []
+    for name, seconds, step, count in [
+        ("short", 0.8, 1, 1),
+        ("slow", 12.0, 15, 0),
+        ("still open", 10.0, 1, 0),
+        ("one blink", 5.0, 1, 1),
+    ]:
+        person = face("A", 0, 0)
+        person.analyzable_duration = seconds
+        person.blink_events = person.blink_events[:count]
+        videos.append(AnalysisResult(name, 12, 30, 360 // step, [person], frame_step=step))
+
+    (match,) = BatchAnalyzer()._match_persons_across_videos(videos)
+
+    assert match.per_video_rates == {"still open": 0.0, "one blink": 12.0}
+    assert match.average_blinks_per_minute == pytest.approx(6.0)
+    assert len(match.per_video_ids) == 4
+    assert match.per_video_blink_counts["short"] == 1
+
+
 def test_same_position_cannot_override_different_encoding():
     tracker = FaceTracker()
     tracker._tracked_faces = [_TrackedFace(face("A", 0, 0), None, None, (30, 40))]

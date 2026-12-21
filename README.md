@@ -86,10 +86,14 @@ platform, use the default install with `.[gui]`.
    The table includes gaps and the short final interval. Each blink goes in
    the minute when it started. For a manual addition the marked frame counts.
    Revising a blink also updates that minute.
-6. For batches, **Compare** adds the counts for matched tracks and divides by
-   their total usable time. Rows marked **No rate** contribute neither count
-   nor time. A measured zero contributes its usable time. Check how many clips
-   were included and verify each face match in the video.
+6. In **Compare**, verify each suggested match with **Review track**. Different
+   people can have the same suggestion. Initially the total shows just the
+   highlighted row. To combine clips, check one track per video. Checking
+   another in the same video replaces the first. The total divides the checked
+   blink counts by their combined usable minutes. Rows marked **No rate**
+   contribute neither count nor time. A measured zero contributes its usable
+   time. Your checks persist while you review the batch. **Clear checks**
+   returns to a single row.
 7. **Export CSV** saves individual events and decisions, per-person totals
    or rates by minute. Excluded events stay in the event file. Manual entries have no
    invented onset or duration. Edits live in memory until you leave the review.
@@ -248,6 +252,12 @@ for the sampling tests, YouTube checks, source timing and failure cases.
   not validate behavioral or clinical inferences.
 - The CSV layout has changed. Summary rows distinguish raw and reviewed
   counts. Event rows include frame numbers, decisions and model suggestions.
+- All three CSVs use `Suggested match` in place of `Match`. Only automatic
+  cross-video suggestions appear there. The summary's `Selected for comparison`
+  column records the checked rows (1 or 0), or stays blank if nothing was
+  checked. A checked row still needs a rate to contribute. In Python,
+  `MatchedPerson.per_video_rates` omits clips with unavailable rates. Use
+  `per_video_ids` for the complete set of candidates.
 - The desktop extra uses PyQt6, with native plotting. Local analysis needs no
   first-launch model download. YouTube cookie access is now explicit.
 

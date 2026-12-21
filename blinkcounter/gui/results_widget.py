@@ -694,7 +694,7 @@ class ResultsWidget(QWidget):
 
     def _compare(self) -> None:
         self.pause()
-        dialog = Comparison(self.session, self)
+        dialog = Comparison(self.session, self, self.track)
         if dialog.exec() == QDialog.DialogCode.Accepted:
             track = self.session.tracks[dialog.selected_index()]
             index = next(i for i, video in enumerate(self.session.videos) if video is track.video)

@@ -15,6 +15,8 @@ from blinkcounter.constants import (
     CLASSIFICATION_LOW_MAX,
     CLASSIFICATION_NORMAL_MAX,
     CLASSIFICATION_VERY_LOW_MAX,
+    CONSECUTIVE_FRAMES_FOR_BLINK,
+    MAX_BLINK_DURATION_MS,
 )
 
 
@@ -148,6 +150,15 @@ class AnalysisResult:
     def sample_fps(self) -> float:
         return self.fps / self.frame_step
 
+    @property
+    def can_sample_blink(self) -> bool:
+        """Two low samples and a reopening must fit inside the duration limit."""
+        return self.sample_fps * MAX_BLINK_DURATION_MS >= 1000 * CONSECUTIVE_FRAMES_FOR_BLINK
+
+    def rate_for(self, count: int, seconds: float) -> float | None:
+        """Return a rate only for a measurable interval of this recording."""
+        return 60 * count / seconds if seconds >= 1 and self.can_sample_blink else None
+
 
 @dataclass
 class VideoSource:
@@ -203,7 +214,7 @@ class BatchResult:
 
 @dataclass
 class MatchedPerson:
-    """A person matched across multiple videos."""
+    """A suggested match. Only measurable clips have entries in per_video_rates."""
 
     label: str  # "Person A", etc.
     face_thumbnail: Optional[np.ndarray] = None

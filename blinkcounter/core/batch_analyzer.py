@@ -113,6 +113,7 @@ class BatchAnalyzer:
         objects with per-video statistics.
         """
         # Collect all persons with their video source
+        videos = {result.video_source: result for result in results}
         all_persons: list[tuple[str, Person]] = []
         for result in results:
             for person in result.persons:
@@ -168,7 +169,9 @@ class BatchAnalyzer:
             best_encoding = None
 
             for video_source, person in group:
-                per_video_rates[video_source] = person.blinks_per_minute
+                rate = videos[video_source].rate_for(person.blink_count, person.measured_seconds)
+                if rate is not None:
+                    per_video_rates[video_source] = rate
                 per_video_blink_counts[video_source] = person.blink_count
                 per_video_durations[video_source] = person.measured_seconds
                 per_video_ids[video_source] = person.id

@@ -358,7 +358,7 @@ def test_model_preview_in_bounds_cancel_and_confirm(window, monkeypatch, tmp_pat
     assert tuple(map(int, first["Reviewed frames (0-based)"].split())) == result.sequence.frames
 
 
-def test_comparison_weights_matched_clips_and_preserves_edits_after_sort(window):
+def test_comparison_weights_checked_clips_and_preserves_edits_after_sort(window):
     clips = [demo_result() for _ in range(3)]
     for name, clip in zip(("short", "long", "unmatched"), clips, strict=True):
         clip.video_source = name
@@ -372,11 +372,107 @@ def test_comparison_weights_matched_clips_and_preserves_edits_after_sort(window)
     dialog.table.sortItems(1, Qt.SortOrder.AscendingOrder)
     dialog.table.selectRow(0)
     assert dialog.selected_index() == 1
+    assert "1 clip" in dialog.total.text()
+    assert "15.0 per minute" in dialog.total.text()
+    assert "11 blinks" not in dialog.total.text()
+    dialog.table.item(0, 0).setCheckState(Qt.CheckState.Checked)
+    dialog.table.item(1, 0).setCheckState(Qt.CheckState.Checked)
     assert "11 blinks in 36.0 usable seconds" in dialog.total.text()
     assert "18.3 per minute" in dialog.total.text()
     dialog.table.selectRow(2)
+    assert "18.3 per minute" in dialog.total.text()
+    dialog.clear_checks.click()
     assert "1 clip" in dialog.total.text()
     assert "15.0 per minute" in dialog.total.text()
+    dialog.close()
+
+
+def test_manual_comparison_can_override_a_bad_suggestion_and_reopen(window, tmp_path):
+    from copy import deepcopy
+
+    first, second = demo_result(), demo_result()
+    first.video_source, second.video_source = "first", "second"
+    other = deepcopy(second.persons[0])
+    other.id, other.label = "other", "Second track"
+    other.blink_events = []
+    second.persons.append(other)
+    match = MatchedPerson("A", per_video_ids={"first": "demo", "second": "demo"})
+    window.show_result(BatchResult([first, second], [match]), demo=True)
+    session = window.results.session
+    dialog = Comparison(session, window.results)
+    dialog.show()
+    QApplication.processEvents()
+    dialog.table.sortItems(1, Qt.SortOrder.DescendingOrder)
+    checks = {
+        item.data(Qt.ItemDataRole.UserRole): item
+        for item in (dialog.table.item(i, 0) for i in range(3))
+    }
+
+    assert all(item.checkState() == Qt.CheckState.Unchecked for item in checks.values())
+    checks[1].setCheckState(Qt.CheckState.Checked)
+    checks[0].setCheckState(Qt.CheckState.Checked)
+    assert "12 blinks in 48.0 usable seconds" in dialog.total.text()
+    dialog.table.setCurrentItem(checks[2])
+    QTest.keyClick(dialog.table, Qt.Key.Key_Space)
+    assert checks[1].checkState() == Qt.CheckState.Unchecked
+    assert "6 blinks in 48.0 usable seconds" in dialog.total.text()
+    assert "7.5 per minute" in dialog.total.text()
+    dialog.close()
+
+    reopened = Comparison(session, window.results)
+    assert "7.5 per minute" in reopened.total.text()
+    output = tmp_path / "selection.csv"
+    session.export(output, events=False)
+    with output.open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert [row["Suggested match"] for row in rows] == ["A", "A", ""]
+    assert [row["Selected for comparison"] for row in rows] == ["1", "0", "1"]
+    assert [row["Total Blinks"] for row in rows] == ["6", "6", "0"]
+    reopened.clear_checks.click()
+    assert not session.comparison
+    assert not reopened.clear_checks.isEnabled()
+    reopened.close()
+
+
+def test_comparison_of_two_tracks_in_one_clip_never_combines_them(window):
+    from copy import deepcopy
+
+    clip = demo_result()
+    other = deepcopy(clip.persons[0])
+    other.id, other.label = "other", "Other"
+    other.blink_events.clear()
+    clip.persons.append(other)
+    window.show_result(clip, demo=True)
+    dialog = Comparison(window.results.session, window.results)
+
+    dialog.show()
+    dialog.table.sortItems(3, Qt.SortOrder.AscendingOrder)
+    dialog.table.selectRow(0)
+
+    assert not dialog.clear_checks.isVisible()
+    assert not dialog.table.item(0, 0).flags() & Qt.ItemFlag.ItemIsUserCheckable
+    assert "0 blinks in 24.0 usable seconds" in dialog.total.text()
+    dialog.close()
+
+
+def test_comparison_opens_on_reviewed_track_and_keeps_sources_readable(window):
+    clips = [demo_result() for _ in range(18)]
+    for i, clip in enumerate(clips):
+        clip.video_source = f"recording {i:02d}.mp4"
+    window.show_result(BatchResult(clips), demo=True)
+    session = window.results.session
+    dialog = Comparison(session, window.results, session.tracks[-1])
+    dialog.resize(770, 410)
+    dialog.show()
+    QApplication.processEvents()
+
+    table = dialog.table
+    selected = table.visualItemRect(table.currentItem())
+
+    assert dialog.selected_index() == len(clips) - 1
+    assert table.viewport().rect().contains(selected)
+    assert table.columnWidth(1) >= 90
+    assert not session.comparison
     dialog.close()
 
 
@@ -419,6 +515,9 @@ def test_undersampled_source_does_not_lower_a_matched_total(window):
     assert result.rate.text() == "—"
     assert "timing rules" in result.rate_note.text()
     assert dialog.table.item(0, 6).text() == "No rate"
+    assert "Rate unavailable" in dialog.total.text()
+    for i in (0, 1):
+        dialog.table.item(i, 0).setCheckState(Qt.CheckState.Checked)
     assert "6 blinks in 24.0 usable seconds" in dialog.total.text()
     assert "excludes" in dialog.rate_note.text()
     dialog.close()
@@ -436,6 +535,8 @@ def test_comparison_includes_measured_zero_but_skips_unavailable_rate(window, va
 
     dialog = Comparison(window.results.session, window.results)
 
+    for i in (0, 1):
+        dialog.table.item(i, 0).setCheckState(Qt.CheckState.Checked)
     for row in (0, 1):
         dialog.table.selectRow(row)
         assert "1 of 2 clips" in dialog.total.text()
@@ -457,6 +558,8 @@ def test_comparison_cannot_create_a_rate_from_two_unmeasurable_tracks(window):
 
     dialog = Comparison(window.results.session, window.results)
 
+    for i in (0, 1):
+        dialog.table.item(i, 0).setCheckState(Qt.CheckState.Checked)
     assert "Rate unavailable" in dialog.total.text()
     assert "0 of 2 clips" in dialog.total.text()
     assert "per minute" not in dialog.total.text()
