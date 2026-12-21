@@ -37,7 +37,9 @@ contain 469 blink labels in nine recordings of five people. We decoded
 76,356 frames, chose the longest-visible track and used the middle annotated
 frame for each positive blink ID in the corresponding `.tag` file. For even
 lengths this is the later middle frame. The videos helped tune and test the
-detectors. These are development results.
+detectors. These are development results. Each EyeBlink8 AVI header
+claims 49 more frames than the decoder returns. All four versions used
+the actual decoded length.
 
 | Version | Matches | Extra | Missed | Precision | Recall | F1 at ±0.5 s | F1 at ±0.2 s |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -134,11 +136,20 @@ was invalid. This is a project-specific comparison. The
 
 | Version | Matched | Extra | Missed | F1 | Rates available | MAE on those rates | Within 2 |
 |---|---:|---:|---:|---:|---:|---:|---:|
+| Original checkout | 143 | 260 | 1,218 | 0.162 | 124/232 | 15.22 | 17/124 |
 | Previous | 153 | 100 | 1,208 | 0.190 | 160/232 | 13.79 | 17/160 |
 | Standard | 181 | 101 | 1,180 | 0.220 | 142/232 | 13.13 | 10/142 |
 | Detailed | 408 | 111 | 953 | 0.434 | 145/232 | 9.03 | 33/145 |
 
-**Like-for-like comparison.** On the same 139 measurable tracks across
+**All four versions.** Original finished the 115 clips. To assign its
+tracks to the annotations we recorded its existing quality checks and
+track merges during the run. We excluded eight readings based on less
+than a second of usable measurements. On the 112 tracks measurable by
+all four, MAE was 15.00 for Original, 13.12 for Previous, 12.71 for
+Standard and 8.33 for Detailed. Compared with Original, Detailed improved
+71 rates, worsened 31 and tied on 10. Only 28 of the 112 were within 2.
+
+**Three newer versions.** On the same 139 measurable tracks across
 96 clips, MAE fell from 13.98 to 13.29 with Standard and 9.05 with Detailed.
 Compared with the previous version, Detailed improved 80 rates, worsened
 29 and tied on 30. Only 31 of those 139 were within 2. The median usable
@@ -319,6 +330,34 @@ teaching introduction. On a studio tutorial it reported 13 and 19 against
 not be judged reliably. The other clips are demonstrations and diagnostic
 checks. A counter on screen is another algorithm, and an unlabelled clip
 cannot establish accuracy.
+
+### How much did checking previews help?
+
+For a second pass on the five speakers, the same AI reviewer saw all 173
+nine-frame eye previews from Detailed in random order. This included 152
+detections and 21 uncounted dips. The original marks, source names, flags,
+frame numbers and detector decisions were hidden. The reviewer had already
+seen the videos and aggregate results. This checks consistency with the
+earlier marks. It offers no independent validation.
+
+We recorded clear, partial, no blink or unclear for each preview. An
+unclear decision left the count unchanged. We applied the decisions to
+copies of the original tracks, leaving usable time fixed. The two review
+rows use the same decisions. The first applies only the ones reachable
+with **F** (31 flags) and **D** (21 dips).
+
+| Applied decisions | Clear matches / 131 | Extra vs clear | MAE, clear only | MAE, including partial |
+|---|---:|---:|---:|---:|
+| None | 119 | 33 | 6.76 | 2.53 |
+| Flags and dips | 118 | 24 | 3.38 | 1.38 |
+| All previews | 96 | 11 | 4.81 | 1.62 |
+
+With flags and dips, the clear-only review removed 14 detections and added
+four. This brought the rates closer while losing one clear match overall.
+On the speaker with glasses, applying every clear-only decision reduced
+80 detections to 49 against 73 earlier marks. **Replay the surrounding
+frames** before excluding an ambiguous event. No Astra calls were made
+for this repeat check.
 
 ## Astra review
 
