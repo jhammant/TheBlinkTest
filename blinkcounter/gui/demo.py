@@ -28,6 +28,10 @@ _PEAKS = (54, 127, 255, 390, 465, 622)
 
 
 def _ear(frame: int) -> float:
+    # An isolated partial movement for practising review. It must not pass
+    # the two-sample duration rule or change the six detected closures.
+    if frame == 3 * _FPS:
+        return 0.17
     # Small drift and six closures with different widths.
     distance = min(abs(frame - peak) / (3.2 + i % 3) for i, peak in enumerate(_PEAKS))
     drop = 0.24 * math.exp(-1.6 * distance**2)

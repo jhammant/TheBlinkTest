@@ -26,8 +26,9 @@ PowerShell. For the CLI alone use `python -m pip install -e .`.
 To match the tested desktop dependencies on macOS with Python 3.14,
 use `python -m pip install -c requirements-macos-py314.lock -e '.[gui]'`.
 
-The 24-second demo has six synthetic closures. It runs the same blink state
-machine as real footage, with a simulated eye-openness signal. It needs no
+The 24-second demo has six synthetic closures. Press **D** to inspect the
+single-frame partial movement at 3 seconds. It stays out of the count.
+The demo runs the blink state machine on simulated eye opening. It needs no
 video, account or network connection. The real detector uses the dlib
 landmarks already supplied by `face-recognition-models`.
 

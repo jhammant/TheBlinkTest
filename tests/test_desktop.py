@@ -219,6 +219,8 @@ def test_offline_demo_review_replay_corrections_and_exports(window, tmp_path, mo
     assert result.track.count == 6
     assert result.rate.text() == "15.0"
     assert result.player.frame == 0
+    assert result.track.dip_frames() == (90,)
+    assert result.dips.isVisible()
     assert not result.dirty
 
     QTest.mouseClick(result.replay, CLICK)
@@ -400,13 +402,13 @@ def test_inspect_current_frame_without_a_hint_or_automatic_blink(window):
     window.demo()
     result = window.results
     result.player.seek(200)
-    assert not result.track.dip_frames()
+    assert result.player.frame not in result.track.dip_frames()
 
     QTest.keyClick(window.export, Qt.Key.Key_I)
 
     assert result.player.frame == 200 and 200 in result.sequence.frames
     assert result.item.status == "Uncounted"
-    assert result.add_dip.isVisible() and not result.next_dip.isVisible()
+    assert result.add_dip.isVisible() and result.next_dip.isVisible()
     assert result.ask.isEnabled()
     assert not result.dirty and result.track.count == 6
     result.player.seek(54)
@@ -419,12 +421,12 @@ def test_inspect_current_frame_without_a_hint_or_automatic_blink(window):
 
 def test_review_trace_dips_without_counting_until_added(window, tmp_path):
     source = demo_result()
-    del source.persons[0].blink_events[:2]
+    del source.persons[0].blink_events[0]
     window.show_result(source, demo=True)
     result = window.results
     first, second = result.track.dip_frames()
     assert result.dips.isVisible()
-    assert result.count.text() == "4"
+    assert result.count.text() == "5"
     assert not result.add_dip.isVisible()
 
     QTest.mouseClick(result.dips, CLICK)
@@ -435,7 +437,7 @@ def test_review_trace_dips_without_counting_until_added(window, tmp_path):
     assert not result.keep.isVisible() and not result.exclude.isVisible()
     QTest.keyClick(window.export, Qt.Key.Key_K)
     QTest.keyClick(window.export, Qt.Key.Key_X)
-    assert result.count.text() == "4" and not result.dirty
+    assert result.count.text() == "5" and not result.dirty
     QTest.keyClick(window.export, Qt.Key.Key_D)
     assert result.player.frame == second
     result.next_dip.click()
@@ -451,17 +453,18 @@ def test_review_trace_dips_without_counting_until_added(window, tmp_path):
 
     assert result.item.manual and result.item.status == "Added"
     assert result.player.frame == second
-    assert result.count.text() == "5" and result.dirty
+    assert result.count.text() == "6" and result.dirty
+    assert not result.next_dip.isVisible()
     assert result.track.dip_frames() == (first,)
     path = tmp_path / "decisions.csv"
     result.session.export(path, events=True)
     with path.open() as handle:
         rows = list(csv.DictReader(handle))
-    assert len(rows) == 5
+    assert len(rows) == 6
     assert rows[0]["Origin"] == "Manual" and rows[0]["Counted"] == "1"
     result.reset.click()
     assert result.track.dip_frames() == (first, second)
-    assert result.count.text() == "4"
+    assert result.count.text() == "5"
 
 
 def test_dip_review_is_opt_in_and_does_not_count_model_advice(window, monkeypatch):
