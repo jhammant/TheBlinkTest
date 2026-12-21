@@ -19,6 +19,7 @@ import warnings
 import cv2
 
 from blinkcounter.constants import FACE_MATCH_TOLERANCE
+from blinkcounter.core.review import ReviewTrack
 
 # Suppress noisy warnings
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
@@ -169,12 +170,13 @@ def find_common_person(all_results: list) -> dict | None:
     if not all_results:
         return None
 
-    # Collect all persons with encodings
+    # Exclude tracks whose rates cannot be reported.
     video_persons = []
     for video_label, result in all_results:
         persons_with_enc = [
             p for p in result.persons
             if p.face_encoding is not None and p.total_visible_duration > 5
+            and ReviewTrack(result, p).rate is not None
         ]
         video_persons.append((video_label, persons_with_enc))
 
@@ -199,8 +201,8 @@ def find_common_person(all_results: list) -> dict | None:
                         [candidate.face_encoding], other.face_encoding
                     )[0]
                     if dist < FACE_MATCH_TOLERANCE:
-                        # Match found — keep the one with most visible time
-                        if video_label not in matched_videos or other.total_visible_duration > matched_videos[video_label].total_visible_duration:
+                        # Prefer the most usable footage within the same clip.
+                        if video_label not in matched_videos or other.measured_seconds > matched_videos[video_label].measured_seconds:
                             matched_videos[video_label] = other
 
             if len(matched_videos) > best_video_count:
@@ -353,8 +355,12 @@ def main(argv: list[str] | None = None) -> None:
             print(f"\r         Analyzing... no faces detected ({elapsed:.0f}s) — skipping")
             continue
 
-        main = max(result.persons, key=lambda p: p.total_visible_duration)
-        analyzable = main.analyzable_duration
+        main = max(result.persons, key=lambda p: p.measured_seconds)
+        analyzable = main.measured_seconds
+        track = ReviewTrack(result, main)
+        if not track.can_sample_blink:
+            print(" ".join(track.rate_notes) + " Skipping.")
+            continue
 
         if analyzable < min_analyzable:
             print(f"\r         Analyzing... only {analyzable:.0f}s analyzable ({elapsed:.0f}s) — skipping")
@@ -367,6 +373,8 @@ def main(argv: list[str] | None = None) -> None:
         n_persons = len(result.persons)
         print(f"\r         Analyzing... done! {main.blinks_per_minute:.1f} blinks/min "
               f"({analyzable:.0f}s analyzable, {n_persons} person(s), {elapsed:.0f}s)")
+        if track.rate_notes:
+            print("         " + " ".join(track.rate_notes))
         all_results.append((v["title"], result))
 
     total_elapsed = time.time() - start
@@ -390,12 +398,15 @@ def main(argv: list[str] | None = None) -> None:
             print(f"Candidate match across {common['video_count']} videos (identity unverified)")
             for title, rate in common["per_video_rates"].items():
                 print(f"  {rate:5.1f} blinks/min   {title[:60]}")
+                matched = ReviewTrack(dict(all_results)[title], common["per_video_persons"][title])
+                if matched.rate_notes:
+                    print("        " + " ".join(matched.rate_notes))
             print(f"Combined   {common['total_blinks']} blinks   {common['aggregate_rate']:.1f} blinks/min"
                   f"   {common['total_analyzable']:.1f} s usable")
             return
         print("No reliable match across videos.")
     for title, result in all_results:
-        primary = max(result.persons, key=lambda p: p.total_visible_duration)
+        primary = max(result.persons, key=lambda p: p.measured_seconds)
         print(f"{title[:60]}   {primary.label}   {primary.blink_count} blinks   "
               f"{primary.blinks_per_minute:.1f} blinks/min   {primary.measured_seconds:.1f} s usable")
 

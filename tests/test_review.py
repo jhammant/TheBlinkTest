@@ -93,6 +93,106 @@ def test_short_measurement_not_padded_by_low_quality_time(session):
     assert track.rate is None
     assert track.person.measured_seconds == 0.4
     assert track.person.blinks_per_minute == 0
+    assert "Less than one second" in track.rate_notes[0]
+
+
+def test_export_reports_denominator_resolution_and_actual_sampling(session, tmp_path):
+    (track,) = session.tracks
+    track.video.frame_step = 3
+    track.person.analyzable_duration = 2
+    target = tmp_path / "summary.csv"
+
+    session.export(target, events=False)
+
+    with target.open() as handle:
+        (row,) = csv.DictReader(handle)
+    assert row["Detector"] == "Standard"
+    assert row["Samples/s"] == "10.000"
+    assert row["Coverage (%)"] == "50.00"
+    assert row["Blinks/Min"] == "30.00"
+    assert "30.0/min" in row["Rate notes"]
+    assert "50%" in row["Rate notes"]
+    assert "under 64 px" in row["Rate notes"]
+    assert "10.0 samples/s" in row["Rate notes"]
+
+
+def test_no_rate_when_sampling_cannot_capture_a_complete_blink(session, tmp_path):
+    (track,) = session.tracks
+    track.video.frame_step = 10
+    target = tmp_path / "summary.csv"
+
+    session.export(target, events=False)
+
+    assert track.rate is None
+    assert "timing rules" in track.rate_notes[0]
+    with target.open() as handle:
+        (row,) = csv.DictReader(handle)
+    assert row["Blinks/Min"] == ""
+
+
+def test_unmeasurable_eyes_are_distinct_from_no_blinks(session):
+    (track,) = session.tracks
+    track.items.clear()
+    track.person.analyzable_duration = 0
+
+    assert track.rate is None
+    assert track.coverage == 0
+    assert track.rate_notes == ("No usable eye measurements.",)
+
+    track.person.analyzable_duration = 4
+    assert track.rate == 0
+    assert track.coverage == 1
+
+
+def test_no_warning_at_sampling_time_and_coverage_boundaries():
+    samples = [EyeSample(i * 2, 0.29, True, (20, 30, 84, 50)) for i in range(450)]
+    person = Person("a", "A", samples=samples, analyzable_duration=30)
+    video = AnalysisResult("a", 40, 30, 600, [person], frame_step=2)
+
+    (track,) = ReviewSession(video).tracks
+
+    assert track.coverage == 0.75
+    assert not track.rate_notes
+    assert track.rate == 0
+
+
+def test_intentional_frame_stride_is_not_a_tracking_gap():
+    samples = [EyeSample(i * 2, 0.30, True, (20, 30, 84, 50)) for i in range(60)]
+    person = Person("a", "A", samples=samples, analyzable_duration=4)
+    person.blink_events = [BlinkEvent(1, "a", 0.10, 1.1, 1.2)]
+    video = AnalysisResult("a", 4, 30, 60, [person], frame_step=2)
+
+    (track,) = ReviewSession(video).tracks
+
+    assert track.items[0].flag == ""
+    del person.samples[16]
+    assert ReviewSession(video).tracks[0].items[0].flag == "Frame gap"
+
+
+def test_csv_escapes_model_text_that_could_execute_as_a_formula(session, tmp_path):
+    (track,) = session.tracks
+    track.items[0].advice = Advice("=1+1", "Unclear", "  +1", ("open",) * 9)
+    target = tmp_path / "events.csv"
+
+    session.export(target, events=True)
+
+    with target.open() as handle:
+        (row,) = csv.DictReader(handle)
+    assert row["Review model"] == "'=1+1"
+    assert row["Evidence"] == "'  +1"
+
+
+def test_summary_keeps_sources_with_no_tracks_as_missing_measurements(tmp_path):
+    video = AnalysisResult("empty.mp4", 60, 30, 1800)
+    target = tmp_path / "empty.csv"
+
+    ReviewSession(video).export(target, events=False)
+
+    with target.open() as handle:
+        (row,) = csv.DictReader(handle)
+    assert row["Video Source"] == "empty.mp4"
+    assert row["Blinks/Min"] == row["Total Blinks"] == ""
+    assert row["Rate notes"] == "No face track to measure."
 
 
 def test_csv_export_cannot_overwrite_original_or_cached_video(session, tmp_path):

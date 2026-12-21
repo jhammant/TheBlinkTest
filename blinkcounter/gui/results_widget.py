@@ -139,7 +139,7 @@ class ResultsWidget(QWidget):
         self.video_tracks: list[ReviewTrack] = []
         layout = QVBoxLayout(self)
         layout.setContentsMargins(22, 16, 22, 18)
-        layout.setSpacing(14)
+        layout.setSpacing(12)
         layout.addWidget(self._summary())
         body = QHBoxLayout()
         body.setSpacing(16)
@@ -182,8 +182,11 @@ class ResultsWidget(QWidget):
     def _summary(self) -> QFrame:
         panel = QFrame()
         panel.setObjectName("panel")
-        row = QHBoxLayout(panel)
-        row.setContentsMargins(16, 11, 16, 11)
+        summary = QVBoxLayout(panel)
+        summary.setContentsMargins(16, 11, 16, 11)
+        summary.setSpacing(8)
+        row = QHBoxLayout()
+        summary.addLayout(row)
         row.setSpacing(16)
         self.sources = Selector()
         self.sources.setSizeAdjustPolicy(
@@ -193,7 +196,9 @@ class ResultsWidget(QWidget):
         self.sources.setAccessibleName("Video")
         for index, video in enumerate(self.session.videos):
             self.sources.addItem(video_name(video))
-            self.sources.setItemData(index, video.video_source, Qt.ItemDataRole.ToolTipRole)
+            self.sources.setItemData(
+                index, f"{video.video_source}\n{video.detector}", Qt.ItemDataRole.ToolTipRole
+            )
         self.sources.setMinimumWidth(150)
         self.sources.setMaximumWidth(350)
         self.sources.currentIndexChanged.connect(self._source_changed)
@@ -205,8 +210,10 @@ class ResultsWidget(QWidget):
             info = QVBoxLayout()
             info.setSpacing(3)
             info.addWidget(name)
-            kind = "Offline demo" if self.demo else f"{video.frames_processed:,} frames"
-            info.addWidget(label(f"{kind}   /   {video.fps:g} fps", "caption"))
+            kind = "Offline demo" if self.demo else video.detector
+            detail = label(f"{kind}   /   {video.fps:.2f} fps", "caption")
+            detail.setToolTip(f"{video.frames_processed:,} frames processed")
+            info.addWidget(detail)
             row.addLayout(info, 1)
         else:
             row.addWidget(self.sources, 1)
@@ -239,6 +246,9 @@ class ResultsWidget(QWidget):
             metric.addWidget(value)
             metric.addWidget(label(name, "caption"))
             row.addLayout(metric)
+        self.rate_note = label("", "rateNote", wrap=True)
+        self.rate_note.setAccessibleName("Blink rate limitations")
+        summary.addWidget(self.rate_note)
         return panel
 
     def _chart(self) -> QFrame:
@@ -272,7 +282,7 @@ class ResultsWidget(QWidget):
         panel.setFixedWidth(312)
         layout = QVBoxLayout(panel)
         layout.setContentsMargins(14, 14, 14, 15)
-        layout.setSpacing(9)
+        layout.setSpacing(8)
         header = QHBoxLayout()
         header.addWidget(label("Blink events", "heading"))
         header.addStretch()
@@ -291,7 +301,7 @@ class ResultsWidget(QWidget):
         self.events.setObjectName("events")
         self.events.setItemDelegate(EventRow(self.events))
         self.events.setAccessibleName("Blink events")
-        self.events.setMinimumHeight(80)
+        self.events.setMinimumHeight(44)
         self.events.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Ignored)
         self.events.setMouseTracking(True)
         self.events.setUniformItemSizes(True)
@@ -389,11 +399,19 @@ class ResultsWidget(QWidget):
             self.events.addItem(row)
         self.events.setVisible(bool(items))
         self.empty.setVisible(not items)
-        self.empty.setText(
-            "No blinks detected. Check the trace and use Add blink to mark a missed event."
-            if self.track
-            else "No usable face track. Try a closer, well-lit view or turn off high confidence."
-        )
+        if not self.track:
+            message = (
+                "No usable face track. Try a closer, well-lit view or turn off high confidence."
+            )
+        elif not self.track.person.measured_seconds:
+            message = (
+                "No usable view of both eyes. Try a closer shot with the person facing the camera."
+            )
+        else:
+            message = (
+                "No blinks detected. Check the trace and use Add blink to mark a missed event."
+            )
+        self.empty.setText(message)
         self.events.setCurrentRow(min(index, len(items) - 1))
         self.events.blockSignals(False)
         self._select(self.events.currentRow())
@@ -439,11 +457,11 @@ class ResultsWidget(QWidget):
         self.rate.setText(f"{track.rate:.1f}" if track and track.rate is not None else "—")
         seconds = track.person.measured_seconds if track else 0
         self.measured.setText(f"{seconds:.1f} s" if track else "—")
-        self.coverage.setText(
-            f"{seconds / track.video.duration_seconds:.0%}"
-            if track and track.video.duration_seconds
-            else "—"
-        )
+        self.coverage.setText(f"{track.coverage:.0%}" if track else "—")
+        notes = " ".join(track.rate_notes) if track else ""
+        self.rate_note.setText(notes)
+        self.rate_note.setVisible(bool(notes))
+        self.rate.setToolTip(notes)
         n = len(track.items) if track else 0
         reviewed = sum(i.decision != Decision.PENDING for i in track.items) if track else 0
         self.progress.setText(f"{reviewed} of {n} checked" if n else "")
@@ -481,7 +499,7 @@ class ResultsWidget(QWidget):
     def _replay(self) -> None:
         if self.item:
             event = self.item.event
-            self.player.replay(event.timestamp, event.end_timestamp or event.peak)
+            self.player.replay(event.timestamp, event.end)
 
     def resizeEvent(self, event) -> None:
         if self.events.currentItem():

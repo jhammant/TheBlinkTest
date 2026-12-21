@@ -151,6 +151,7 @@ def test_decoder_counts_only_visible_frames_and_reports_original_time(clip, trac
     result = VideoAnalyzer(frame_skip=2).analyze(clip, lambda p, message: progress.append(p))
 
     assert result.frames_processed == 61
+    assert result.frame_step == 2 and result.sample_fps == 15
     assert result.duration_seconds == pytest.approx(121 / 30)
     (person,) = result.persons
     assert person.blink_count == 1

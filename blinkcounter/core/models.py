@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Optional
@@ -130,10 +131,16 @@ class AnalysisResult:
     frames_processed: int
     persons: list[Person] = field(default_factory=list)
     local_path: str | None = None  # Replay a cached download without reopening the URL
+    frame_step: int = 1
+    detector: str = "Standard"
 
     @property
     def person_count(self) -> int:
         return len(self.persons)
+
+    @property
+    def sample_fps(self) -> float:
+        return self.fps / self.frame_step
 
 
 @dataclass
@@ -142,6 +149,18 @@ class VideoSource:
 
     path_or_url: str
     label: str = ""  # Optional user-friendly label
+
+    @property
+    def youtube_id(self) -> str | None:
+        """Stable ID for display and cache lookup, without sharing parameters."""
+        if not self.is_youtube:
+            return None
+        parsed = urlsplit(self.path_or_url)
+        if parsed.path.rstrip("/") == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+        else:
+            video_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+        return video_id if re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id) else None
 
     @property
     def is_youtube(self) -> bool:

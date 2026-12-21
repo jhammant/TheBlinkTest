@@ -117,18 +117,19 @@ def main() -> None:
         result.video_source = args.path
         session = ReviewSession(result)
         print(
-            f"\n{result.duration_seconds:.1f} seconds, {result.fps:g} fps, {result.frames_processed:,} frames processed"
+            f"\n{result.detector}   {result.duration_seconds:.1f} seconds, {result.fps:g} fps, "
+            f"{result.frames_processed:,} frames processed at {result.sample_fps:g} samples/s"
         )
         if not session.tracks:
             print("No usable face tracks. Try a clearer view of the eyes.")
         for track in session.tracks:
-            rate = (
-                f"{track.rate:.1f} blinks/min" if track.rate is not None else "too short for a rate"
-            )
+            rate = f"{track.rate:.1f} blinks/min" if track.rate is not None else "rate unavailable"
             print(
                 f"{track.person.label}   {track.count} blinks   {rate}   "
-                f"{track.person.measured_seconds:.1f} s usable"
+                f"{track.person.measured_seconds:.1f} s usable   {track.coverage:.0%} coverage"
             )
+            if track.rate_notes:
+                print("  " + " ".join(track.rate_notes))
         if args.events_csv:
             session.export(args.events_csv, events=True)
         if args.summary_csv:

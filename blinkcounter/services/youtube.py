@@ -5,12 +5,10 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import re
 import shutil
 import tempfile
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 
@@ -35,12 +33,7 @@ def get_cookies_from_browser() -> Optional[tuple]:
 
 def _get_cache_path(url: str) -> Path:
     """Use one full-video cache key across time links, sharing links and Shorts."""
-    parsed = urlsplit(url)
-    if parsed.path.rstrip("/") == "/watch":
-        video_id = parse_qs(parsed.query).get("v", [""])[0]
-    else:
-        video_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
-    if re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
+    if video_id := VideoSource(url).youtube_id:
         url = f"https://www.youtube.com/watch?v={video_id}"
     url_hash = hashlib.md5(url.encode(), usedforsecurity=False).hexdigest()[:12]
     return _CACHE_DIR / f"{url_hash}.mp4"

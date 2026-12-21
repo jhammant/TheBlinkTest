@@ -26,7 +26,10 @@ from blinkcounter.gui.theme import BLUE, INK, bgr_image, button, label
 
 def video_name(video: AnalysisResult) -> str:
     source = video.video_source
-    return source if VideoSource(source).is_youtube else Path(source).name
+    link = VideoSource(source)
+    if video_id := link.youtube_id:
+        return f"YouTube · {video_id}"
+    return source if link.is_youtube else Path(source).name
 
 
 class RateBar(QStyledItemDelegate):
@@ -60,7 +63,7 @@ class Comparison(QDialog):
     def __init__(self, session: ReviewSession, parent: QWidget) -> None:
         super().__init__(parent)
         self.setWindowTitle("Compare measurements")
-        self.resize(870, 490)
+        self.resize(940, 490)
         self.session = session
         layout = QVBoxLayout(self)
         layout.setSpacing(12)
@@ -73,7 +76,7 @@ class Comparison(QDialog):
                 wrap=True,
             )
         )
-        table = QTableWidget(len(session.tracks), 6)
+        table = QTableWidget(len(session.tracks), 7)
         self.table = table
         table.setHorizontalHeaderLabels(
             [
@@ -83,6 +86,7 @@ class Comparison(QDialog):
                 "Blinks",
                 "Per minute",
                 "Usable (s)",
+                "Rate check",
             ]
         )
         table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
@@ -96,9 +100,9 @@ class Comparison(QDialog):
         table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(0, 140)
+        table.setColumnWidth(0, 128)
         table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Fixed)
-        table.setColumnWidth(4, 172)
+        table.setColumnWidth(4, 156)
         maximum = max((t.rate or 0 for t in session.tracks), default=1)
         table.setItemDelegateForColumn(4, RateBar(maximum, table))
         for row, track in enumerate(session.tracks):
@@ -124,6 +128,13 @@ class Comparison(QDialog):
                 item.setData(Qt.ItemDataRole.DisplayRole, value)
                 item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
                 table.setItem(row, col, item)
+            note = QTableWidgetItem("Review" if track.rate_notes else "—")
+            if track.rate is None:
+                note.setText("No rate")
+            if track.rate_notes:
+                note.setToolTip(" ".join(track.rate_notes))
+                note.setForeground(QColor("#805010"))
+            table.setItem(row, 6, note)
         table.setSortingEnabled(True)
         table.sortItems(0, Qt.SortOrder.AscendingOrder)
         table.selectRow(0)
@@ -131,6 +142,8 @@ class Comparison(QDialog):
         layout.addWidget(table)
         self.total = label("", "bold", wrap=True)
         layout.addWidget(self.total)
+        self.rate_note = label("", "rateNote", wrap=True)
+        layout.addWidget(self.rate_note)
         table.currentCellChanged.connect(self._update_total)
         self._update_total()
         actions = QHBoxLayout()
@@ -149,13 +162,25 @@ class Comparison(QDialog):
         selected = self.session.tracks[self.selected_index()]
         name = self.session.match_label(selected)
         group = self.session.matched_tracks(selected)
-        count = sum(track.count for track in group)
-        seconds = sum(track.person.measured_seconds for track in group)
-        rate = f"{60 * count / seconds:.1f} per minute" if seconds >= 1 else "Too short for a rate"
+        usable = [
+            track for track in group if track.can_sample_blink and track.person.measured_seconds
+        ]
+        count = sum(track.count for track in usable)
+        seconds = sum(track.person.measured_seconds for track in usable)
+        rate = f"{60 * count / seconds:.1f} per minute" if seconds >= 1 else "Rate unavailable"
         clips = "1 clip" if len(group) == 1 else f"{len(group)} clips"
         self.total.setText(
             f"{name} across {clips}    {count} blinks in {seconds:.1f} usable seconds    {rate}"
         )
+        notes = list(selected.rate_notes)
+        if len(usable) < len(group):
+            notes.append(
+                "The combined rate excludes clips without usable measurements or sufficient sampling."
+            )
+        elif any(t is not selected and t.rate_notes for t in group):
+            notes.append("Another clip in this total needs review.")
+        self.rate_note.setText(" ".join(notes))
+        self.rate_note.setVisible(bool(notes))
 
     def selected_index(self) -> int:
         return self.table.item(self.table.currentRow(), 0).data(Qt.ItemDataRole.UserRole)

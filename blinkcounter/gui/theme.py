@@ -37,6 +37,7 @@ QLabel#small { font-size: 12px; color: #506581; }
 QLabel#value { font-size: 23px; font-weight: 600; }
 QLabel#bold { font-weight: 600; }
 QLabel#warning { color: #A63440; font-size: 13px; }
+QLabel#rateNote { color: #805010; background: #FFF5DF; font-size: 13px; padding: 6px 10px; border-radius: 6px; }
 QLabel#badge { background: #E8EEFF; color: #2947AF; padding: 4px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; }
 QFrame#header { background: white; border: none; border-bottom: 1px solid #DCE4F0; }
 QFrame#panel { background: white; border: 1px solid #DCE4F0; border-radius: 14px; }

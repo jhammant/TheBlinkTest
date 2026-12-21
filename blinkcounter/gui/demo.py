@@ -43,7 +43,7 @@ def demo_result() -> AnalysisResult:
         event = machine.update(ear, frame / _FPS)
         if event:
             person.blink_events.append(event)
-    return AnalysisResult(DEMO_SOURCE, _SECONDS, _FPS, _SECONDS * _FPS, [person])
+    return AnalysisResult(DEMO_SOURCE, _SECONDS, _FPS, _SECONDS * _FPS, [person], detector="Demo")
 
 
 def _background(painter: QPainter, area: QRectF) -> None:

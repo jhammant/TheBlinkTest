@@ -169,7 +169,8 @@ class VideoAnalyzer:
 
         # Work on the original streams before the tracker merges fragments.
         # Never restore a blink that the optional classifier vetoed.
-        if not self._use_cnn:
+        classifier_active = cnn is not None and cnn.is_available
+        if not self._strict and not classifier_active:
             for person in tracks.values():
                 if cancelled and cancelled():
                     raise CancelledError()
@@ -204,6 +205,12 @@ class VideoAnalyzer:
             fps=fps,
             frames_processed=processed,
             persons=persons,
+            frame_step=self._step,
+            detector="High confidence"
+            if self._strict
+            else "CNN"
+            if classifier_active
+            else "Standard",
         )
 
     def _measure(

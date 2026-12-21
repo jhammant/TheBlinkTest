@@ -200,6 +200,50 @@ def test_comparison_weights_matched_clips_and_preserves_edits_after_sort(window)
     dialog.close()
 
 
+def test_limits_follow_clip_selection_and_fit_the_small_window(window):
+    short, clear = demo_result(), demo_result()
+    short.video_source = "https://youtu.be/A12345_b-66?si=sharing"
+    short.persons[0].analyzable_duration = 10
+    short.frame_step = 4
+    clear.video_source = "Clear local clip"
+    clear.duration_seconds = clear.persons[0].analyzable_duration = 60
+    window.resize(950, 680)
+
+    window.show_result(BatchResult([short, clear]), demo=True)
+    QTest.qWait(30)
+    result = window.results
+
+    assert result.sources.currentText() == "YouTube · A12345_b-66"
+    assert result.rate_note.isVisible()
+    assert "6.0/min" in result.rate_note.text()
+    assert "7.5 samples/s" in result.rate_note.text()
+    assert result.sheet.geometry().bottom() < result.keep.geometry().top()
+    result.sources.setCurrentIndex(1)
+    assert result.rate_note.isHidden()
+    assert result.rate_note.text() == ""
+    assert result.coverage.text() == "100%"
+
+
+def test_undersampled_source_does_not_lower_a_matched_total(window):
+    slow, clear = demo_result(), demo_result()
+    slow.frame_step = 12
+    slow.video_source, clear.video_source = "slow", "clear"
+    match = MatchedPerson("A", per_video_ids={"slow": "demo", "clear": "demo"})
+    window.show_result(BatchResult([slow, clear], [match]), demo=True)
+
+    result = window.results
+    dialog = Comparison(result.session, result)
+    dialog.table.sortItems(1, Qt.SortOrder.DescendingOrder)
+    dialog.table.selectRow(0)
+
+    assert result.rate.text() == "—"
+    assert "timing rules" in result.rate_note.text()
+    assert dialog.table.item(0, 6).text() == "No rate"
+    assert "6 blinks in 24.0 usable seconds" in dialog.total.text()
+    assert "excludes" in dialog.rate_note.text()
+    dialog.close()
+
+
 def test_next_flag_wraps_and_stops_showing_after_decisions(window):
     demo = demo_result()
     for index in (1, 4):

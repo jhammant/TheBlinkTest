@@ -43,6 +43,8 @@ def test_video_outputs_use_measured_seconds_without_risk_inference(tmp_path, mon
 
     text = capsys.readouterr().out
     assert "6.0 blinks/min" in text and "10.0 s usable" in text
+    assert "50% coverage" in text
+    assert "One blink changes this rate by 6.0/min" in text
     assert "psychopathy" not in text.lower()
     with events.open() as handle:
         (event,) = csv.DictReader(handle)
@@ -131,6 +133,19 @@ def test_no_playlists_or_profiles(url):
 )
 def test_watchable_links(url):
     assert VideoSource(url).is_youtube
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        "https://www.youtube.com/watch?v=A12345_b-66&si=tracking",
+        "https://youtu.be/A12345_b-66?t=90",
+        "https://www.youtube.com/shorts/A12345_b-66",
+    ],
+)
+def test_compact_video_identifiers_omit_sharing_parameters(link):
+    assert VideoSource(link).youtube_id == "A12345_b-66"
+    assert VideoSource("https://invalid.example/A12345_b-66").youtube_id is None
 
 
 def test_downloader_cache_never_uses_a_browser_by_default(monkeypatch, tmp_path):

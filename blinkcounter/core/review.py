@@ -6,10 +6,12 @@ import csv
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from enum import Enum
+from functools import cached_property
 from pathlib import Path
 from statistics import median
 from typing import TYPE_CHECKING
 
+from blinkcounter.constants import CONSECUTIVE_FRAMES_FOR_BLINK, MAX_BLINK_DURATION_MS
 from blinkcounter.core.models import AnalysisResult, BatchResult, BlinkEvent, EyeSample, Person
 
 if TYPE_CHECKING:
@@ -65,7 +67,9 @@ class ReviewTrack:
         hi = bisect_right(samples, end + 0.1 * fps, key=lambda s: s.frame)
         nearby = samples[lo:hi]
         cycle = [s for s in nearby if start <= s.frame <= end]
-        if len(cycle) < end - start + 1 or any(not s.usable for s in cycle):
+        if len(cycle) < (end - start) // self.video.frame_step + 1 or any(
+            not s.usable for s in cycle
+        ):
             return "Frame gap"
         before = [s.ear for s in nearby if s.frame < start and s.usable]
         if len(before) >= 3 and event.ear_value > 0.65 * median(before):
@@ -88,9 +92,51 @@ class ReviewTrack:
         return sum(item.counted for item in self.items)
 
     @property
+    def coverage(self) -> float:
+        duration = self.video.duration_seconds
+        return min(1.0, self.person.measured_seconds / duration) if duration > 0 else 0.0
+
+    @property
+    def can_sample_blink(self) -> bool:
+        """Two low samples and a reopening must fit inside the duration limit."""
+        return self.video.sample_fps * MAX_BLINK_DURATION_MS >= 1000 * CONSECUTIVE_FRAMES_FOR_BLINK
+
+    @cached_property
+    def _small_eyes(self) -> bool:
+        # The samples do not change when the reviewer edits the event list.
+        small = total = 0
+        for sample in self.person.samples:
+            if sample.usable:
+                total += 1
+                small += sample.box[2] - sample.box[0] < 64
+        return 2 * small > total
+
+    @property
+    def rate_notes(self) -> tuple[str, ...]:
+        """Describe observable limitations without presenting a confidence score."""
+        seconds = self.person.measured_seconds
+        if seconds <= 0:
+            return ("No usable eye measurements.",)
+        hz = self.video.sample_fps
+        if not self.can_sample_blink:
+            return (f"At {hz:.2f} samples/s a blink cannot meet the timing rules.",)
+        notes = []
+        if seconds < 1:
+            notes.append("Less than one second of usable video.")
+        elif seconds < 30:
+            notes.append(f"One blink changes this rate by {60 / seconds:.1f}/min.")
+        if self.coverage < 0.75:
+            notes.append(f"{self.coverage:.0%} of the clip measured.")
+        if hz < 15:
+            notes.append(f"{hz:.1f} samples/s can miss brief blinks.")
+        if self._small_eyes:
+            notes.append("Eye region usually under 64 px wide.")
+        return tuple(notes)
+
+    @property
     def rate(self) -> float | None:
         seconds = self.person.measured_seconds
-        return 60 * self.count / seconds if seconds >= 1 else None
+        return 60 * self.count / seconds if seconds >= 1 and self.can_sample_blink else None
 
     def sample_at(self, frame: int) -> EyeSample | None:
         samples = self.person.samples
@@ -107,7 +153,7 @@ class ReviewTrack:
         time = frame / self.video.fps
         for item in self.items:
             event = item.event
-            if event.timestamp - 0.08 <= time <= (event.end_timestamp or event.peak) + 0.08:
+            if event.timestamp - 0.08 <= time <= event.end + 0.08:
                 raise ValueError("An event already covers this frame. Select it in the list.")
         event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
         item = ReviewItem(event, manual=True, decision=Decision.KEEP)
@@ -185,6 +231,7 @@ class ReviewSession:
                         "Evidence",
                         "Reviewed frames (0-based)",
                         "Eye states",
+                        "Detector",
                     ]
                 )
             else:
@@ -199,8 +246,33 @@ class ReviewSession:
                         "Analyzable (s)",
                         "Visible (s)",
                         "Video (s)",
+                        "Coverage (%)",
+                        "Samples/s",
+                        "Rate notes",
+                        "Detector",
                     ]
                 )
+                # Preserve failed measurements in a batch. Blank counts and
+                # rates distinguish an absent track from a measured zero.
+                for video in self.videos:
+                    if not video.persons:
+                        writer.writerow(
+                            [
+                                _safe_cell(video.video_source),
+                                "",
+                                "",
+                                "",
+                                "",
+                                "",
+                                "0.000",
+                                "0.000",
+                                f"{video.duration_seconds:.3f}",
+                                "0.00",
+                                f"{video.sample_fps:.3f}",
+                                "No face track to measure.",
+                                _safe_cell(video.detector),
+                            ]
+                        )
             for track in self.tracks:
                 video, person = track.video, track.person
                 row = [
@@ -217,6 +289,10 @@ class ReviewSession:
                             f"{person.measured_seconds:.3f}",
                             f"{person.total_visible_duration:.3f}",
                             f"{video.duration_seconds:.3f}",
+                            f"{100 * track.coverage:.2f}",
+                            f"{video.sample_fps:.3f}",
+                            " ".join(track.rate_notes),
+                            _safe_cell(video.detector),
                         ]
                     )
                     continue
@@ -235,12 +311,13 @@ class ReviewSession:
                             item.flag,
                             item.status,
                             int(item.counted),
-                            advice.model if advice else "",
-                            advice.verdict if advice else "",
-                            advice.evidence if advice else "",
+                            _safe_cell(advice.model) if advice else "",
+                            _safe_cell(advice.verdict) if advice else "",
+                            _safe_cell(advice.evidence) if advice else "",
                             " ".join(map(str, item.reviewed_sequence.frames))
                             if item.reviewed_sequence
                             else "",
                             " ".join(advice.states) if advice else "",
+                            "" if item.manual else _safe_cell(video.detector),
                         ]
                     )

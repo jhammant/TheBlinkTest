@@ -133,6 +133,15 @@ gate and requires at least three usable seconds per person. If the optional
 local CNN and PyTorch are present, this mode also uses the CNN to corroborate
 closures. Its weights are not distributed with the app.
 
+The review screen, **Compare**, command line and summary CSV call out
+measurements worth checking. Under 30 usable seconds, a single correction
+changes the rate by more than 2 blinks/min. Other prompts flag less than 75%
+clip coverage, fewer than 15 samples/s after frame skipping, or an eye region
+under 64 pixels wide for most measured frames. These checks describe the
+video and cannot establish that every blink was found. A blank rate means
+there was less than one usable second or sampling was too slow for the timing
+rules. A measured zero means no blinks were counted in the usable time.
+
 On nine development videos the standard detector matched **434 of 469**
 reference events with **30 extra detections** at ±0.5 s. The mean absolute
 rate error was **0.53 blinks per minute**, down from 1.29 at `d823f51`.
