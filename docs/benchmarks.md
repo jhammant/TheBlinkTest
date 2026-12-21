@@ -126,7 +126,10 @@ done
 ```
 
 Check that both datasets are found and that the subject counts are 1 and 8.
-The report includes per-clip counts, FPS and frames processed. To reproduce
+The report includes per-clip counts, FPS, frames processed and the detector
+name when available. The separate `--use-cnn` benchmark requires PyTorch
+and a local `blinkcounter/models/eye_state_classifier.pth`. The evaluator
+stops if that classifier is unavailable. To reproduce
 the baseline, run the same evaluator with the `blinkcounter` package from
 `a8536db` in a separate checkout. That detector expects the 68-point dlib
 predictor in `blinkcounter/models/`. The updated detector uses the same

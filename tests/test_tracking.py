@@ -145,6 +145,38 @@ def test_validation_runs_against_previous_detector_signature(monkeypatch):
     assert result["bpm_detected"] == result["bpm_absolute_error"] == 0
 
 
+def test_validation_stops_if_the_requested_classifier_fell_back(monkeypatch):
+    from blinkcounter.core import video_analyzer
+
+    result = AnalysisResult("clip", 1, 30, 30, [], detector="Standard")
+    monkeypatch.setattr(video_analyzer.VideoAnalyzer, "analyze", lambda *args: result)
+
+    with pytest.raises(RuntimeError, match="CNN validation requested but Standard ran"):
+        analyze_subject("clip", [5], use_cnn=True)
+
+
+def test_validation_never_labels_a_standard_run_as_cnn(tmp_path, monkeypatch, capsys):
+    import sys
+    from types import SimpleNamespace
+
+    import run_multi_dataset_validation as validation
+    from blinkcounter.core import eye_classifier
+
+    previous = tmp_path / "scores.json"
+    previous.write_text("previous report")
+    monkeypatch.setattr(
+        eye_classifier, "EyeStateClassifier", lambda: SimpleNamespace(is_available=False)
+    )
+    monkeypatch.setattr(sys, "argv", ["validate", "--use-cnn", "--output", str(previous)])
+
+    with pytest.raises(SystemExit) as stopped:
+        validation.main()
+
+    assert stopped.value.code == 2
+    assert "CNN validation requires" in capsys.readouterr().err
+    assert previous.read_text() == "previous report"
+
+
 def test_validation_reports_missing_model_and_preserves_previous_output(
     tmp_path, monkeypatch, capsys
 ):

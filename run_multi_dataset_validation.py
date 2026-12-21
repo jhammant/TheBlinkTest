@@ -204,6 +204,9 @@ def analyze_subject(
     options = {"detailed": True} if detailed else {}
     analyzer = VideoAnalyzer(use_cnn=use_cnn, **options)
     result = analyzer.analyze(video_path, lambda v, m="": None)
+    detector = getattr(result, "detector", None)
+    if use_cnn and detector is not None and detector != "CNN":
+        raise RuntimeError(f"CNN validation requested but {detector} ran on {video_path}.")
 
     main = max(result.persons, key=lambda p: p.total_visible_duration, default=None)
     detected_timestamps = [e.timestamp for e in main.blink_events] if main else []
@@ -211,6 +214,7 @@ def analyze_subject(
 
     metrics = match_blinks(detected_timestamps, gt_timestamps, tolerance)
     metrics["fps"] = result.fps
+    metrics["detector"] = detector
     metrics["frames_processed"] = result.frames_processed
     detected_rate = None
     if main is not None:
@@ -342,6 +346,14 @@ def main():
             load_model()
         except SetupError as exc:
             parser.error(str(exc))
+    if args.use_cnn:
+        from blinkcounter.core.eye_classifier import EyeStateClassifier
+
+        if not EyeStateClassifier().is_available:
+            parser.error(
+                "CNN validation requires the ml extra and a working "
+                "blinkcounter/models/eye_state_classifier.pth checkpoint."
+            )
 
     results = {}
 
