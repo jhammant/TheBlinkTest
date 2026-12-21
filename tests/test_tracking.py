@@ -31,6 +31,34 @@ def test_same_position_cannot_override_different_encoding():
     assert tracker._find_best_tracked_match(None, 30, 40, set()) is None
 
 
+def test_empty_title_cards_get_periodic_searches_and_immediate_checks_on_change(monkeypatch):
+    calls = []
+    tracker = FaceTracker(detect_interval=5)
+    monkeypatch.setattr(tracker, "_detection_pass", lambda *a: calls.append(a[-1]) or [])
+    frame = np.zeros((96, 160, 3), np.uint8)
+
+    for index in range(8):
+        tracker.process_frame(frame, index)
+    frame[50:60, 40:50] = 70
+    tracker.process_frame(frame, 8)
+    tracker.process_frame(frame, 9)
+    tracker.reset()
+    tracker.process_frame(frame, 10)
+
+    assert calls == [0, 5, 8, 10]
+
+
+def test_gradual_fade_is_compared_with_the_last_actual_search(monkeypatch):
+    tracker = FaceTracker()
+    calls = []
+    monkeypatch.setattr(tracker, "_detection_pass", lambda *a: calls.append(a[-1]) or [])
+
+    for index in range(7):
+        tracker.process_frame(np.full((96, 160, 3), index * 2, np.uint8), index)
+
+    assert calls == [0, 4]
+
+
 def test_cut_between_detection_frames_forces_a_new_detection(monkeypatch):
     calls = []
     tracker = FaceTracker(detect_interval=10)

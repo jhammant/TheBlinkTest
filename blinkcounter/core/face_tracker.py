@@ -59,6 +59,7 @@ class FaceTracker:
         self._detect_interval: int = detect_interval
         self._frame_count: int = 0
         self._previous_preview: np.ndarray | None = None
+        self._empty_preview: np.ndarray | None = None
         self.scene_changed = False
 
     def process_frame(
@@ -92,9 +93,24 @@ class FaceTracker:
         )
 
         if is_detection_frame:
+            # On a static title card the full-resolution fallback can dominate
+            # runtime. Compare with the last *searched* frame so gradual fades
+            # accumulate, and always search at the regular detector interval.
+            empty_preview = None
+            if not self._tracked_faces:
+                empty_preview = cv2.resize(gray, (160, 96), interpolation=cv2.INTER_AREA)
+                if (
+                    self._empty_preview is not None
+                    and not self.scene_changed
+                    and (self._frame_count - 1) % self._detect_interval
+                    and cv2.norm(empty_preview, self._empty_preview, cv2.NORM_INF) < 8
+                ):
+                    return []
             # Full detection + re-identification pass
             rgb_frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            return self._detection_pass(gray, rgb_frame, frame, timestamp)
+            faces = self._detection_pass(gray, rgb_frame, frame, timestamp)
+            self._empty_preview = None if faces else empty_preview
+            return faces
         return self._tracking_pass(gray, frame, timestamp)
 
     def get_persons(self) -> list[Person]:
@@ -120,6 +136,7 @@ class FaceTracker:
         self._next_label_index = 0
         self._frame_count = 0
         self._previous_preview = None
+        self._empty_preview = None
         self.scene_changed = False
 
     # ------------------------------------------------------------------
