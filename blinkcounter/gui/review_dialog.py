@@ -6,7 +6,15 @@ from concurrent.futures import CancelledError
 
 from PyQt6.QtCore import QThread, Qt
 from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtWidgets import QDialog, QGridLayout, QHBoxLayout, QToolButton, QVBoxLayout, QWidget
+from PyQt6.QtWidgets import (
+    QDialog,
+    QGridLayout,
+    QHBoxLayout,
+    QLayout,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
 
 from blinkcounter.core.evidence import EyeSequence
 from blinkcounter.gui.theme import button, label
@@ -107,6 +115,9 @@ class ReviewDialog(QDialog):
         self.advice = None
         self.stopping = False
         layout = QVBoxLayout(self)
+        # Keep the crop sheet at its native size and reserve the full wrapped
+        # notice height, including when a retry message appears.
+        layout.setSizeConstraint(QLayout.SizeConstraint.SetFixedSize)
         layout.setContentsMargins(24, 22, 24, 22)
         layout.setSpacing(12)
         layout.addWidget(label("Send these eye crops to Astra?", "heading"))
@@ -116,12 +127,14 @@ class ReviewDialog(QDialog):
             raise astra.ReviewError("The preview cannot be displayed. No images were sent.")
         self.preview.setPixmap(pixels)
         self.preview.setFixedSize(pixels.size())
-        self.setFixedWidth(pixels.width() + 48)
         layout.addWidget(self.preview, alignment=Qt.AlignmentFlag.AlignCenter)
+        # Let long model IDs wrap in the notice without changing the request.
+        display_model = "\u200b".join(model[i : i + 36] for i in range(0, len(model), 36))
         layout.addWidget(
             label(
-                f"Codex will send this one image to OpenAI using {model}. This uses your account quota. "
-                "Eye crops can identify people. Only send them if you have permission.",
+                f"Codex will send this one image to OpenAI using {display_model}. "
+                "This uses your account quota. Eye crops can identify people. "
+                "Only send them if you have permission.",
                 "copy",
                 wrap=True,
             )

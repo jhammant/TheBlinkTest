@@ -12,7 +12,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PyQt6")
 from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
+from PyQt6.QtWidgets import QApplication, QFileDialog, QLabel, QMessageBox
 
 from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson, VideoSource
 from blinkcounter.gui.comparison import Comparison, MinuteDialog, video_name
@@ -267,6 +267,32 @@ def test_offline_demo_review_replay_corrections_and_exports(window, tmp_path, mo
     QTest.mouseClick(window.back, CLICK)
     assert window.results is None
     assert result.player.reader is None
+
+
+@pytest.mark.parametrize("model", ["gpt-6.3-astra", "W" * 100], ids=["default", "long"])
+def test_review_notice_stays_below_crops_even_at_minimum_height(window, model):
+    window.demo()
+    dialog = ReviewDialog(window.results.sequence, model, window)
+    dialog.show()
+    notice = dialog.findChild(QLabel, "copy")
+
+    for with_error in (False, True):
+        if with_error:
+            dialog.message.setText("Review unavailable. Check Codex sign-in and your connection.")
+            dialog.message.show()
+        dialog.resize(dialog.width(), 1)
+        QTest.qWait(30)
+
+        assert dialog.width() <= 950
+        assert dialog.preview.geometry().bottom() < notice.geometry().top()
+        assert notice.height() >= notice.heightForWidth(notice.width())
+        assert model in notice.text().replace("\u200b", "")
+        assert notice.geometry().bottom() < dialog.cancel.geometry().top()
+        if with_error:
+            assert notice.geometry().bottom() < dialog.message.geometry().top()
+            assert dialog.message.geometry().bottom() < dialog.cancel.geometry().top()
+        assert dialog.rect().contains(dialog.send.geometry())
+    dialog.close()
 
 
 def test_model_preview_in_bounds_cancel_and_confirm(window, monkeypatch, tmp_path):
