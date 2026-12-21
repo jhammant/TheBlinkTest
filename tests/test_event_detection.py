@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 import pytest
 
-from blinkcounter.core.blink_detector import BlinkStateMachine
+from blinkcounter.core.blink_detector import BlinkStateMachine, bright_eye_patches
 from blinkcounter.core.models import Person
 from blinkcounter.core.video_analyzer import VideoAnalyzer
 
@@ -161,6 +161,49 @@ def test_decoder_counts_only_visible_frames_and_reports_original_time(clip, trac
     assert progress == sorted(progress)
     assert progress[-1] == 1
     assert progress[-2] > 0.9
+    assert not result.irregular_timing
+
+
+@pytest.mark.parametrize("timing", ["drift", "offset", "missing", "single_outlier"])
+def test_decoder_compares_frame_clock_to_available_timestamps(clip, tracked, monkeypatch, timing):
+    cap = cv2.VideoCapture(clip)
+
+    class Decoder:
+        isOpened = cap.isOpened
+        release = cap.release
+        read = cap.read
+
+        @staticmethod
+        def get(key):
+            if key != cv2.CAP_PROP_POS_MSEC:
+                return cap.get(key)
+            frame = cap.get(cv2.CAP_PROP_POS_FRAMES) - 1
+            if timing == "missing" or frame == 120:
+                return 0.0
+            delay = timing == "drift" and frame >= 60 or timing == "single_outlier" and frame == 60
+            return 500 + frame * 1000 / 30 + (200 if delay else 0)
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda _: Decoder())
+
+    result = VideoAnalyzer(frame_skip=2).analyze(clip)
+
+    assert result.irregular_timing == (timing == "drift")
+    assert result.duration_seconds == pytest.approx(121 / 30)
+    assert result.persons[0].blink_count == 1
+
+
+def test_highlights_need_large_patches_over_both_eyes():
+    frame = np.full((60, 120, 3), 100, np.uint8)
+    box = (10, 10, 110, 50)
+    assert not bright_eye_patches(frame, box)
+    frame[25:35, 26:38] = 255
+    frame[30, 88] = 255
+    assert not bright_eye_patches(frame, box)
+    frame[25:35, 82:94] = 255
+    assert bright_eye_patches(frame, box)
+    frame[:] = 255
+    assert not bright_eye_patches(frame, box)
+    assert not bright_eye_patches(frame, (1, 1, 1, 4))
 
 
 def test_strict_gate_applies_to_events_as_well_as_rate(clip, tracked, monkeypatch):

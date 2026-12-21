@@ -80,6 +80,7 @@ class EyeSample:
     ear: float
     usable: bool
     box: tuple[int, int, int, int]  # Tight eye region in source pixels, x1 y1 x2 y2
+    bright_patches: bool = False  # Bright areas over both eyes, for review only
 
 
 @dataclass
@@ -133,6 +134,8 @@ class AnalysisResult:
     local_path: str | None = None  # Replay a cached download without reopening the URL
     frame_step: int = 1
     detector: str = "Standard"
+    scene_cuts: frozenset[int] = frozenset()
+    irregular_timing: bool = False
 
     @property
     def person_count(self) -> int:

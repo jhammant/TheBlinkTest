@@ -14,6 +14,7 @@ from blinkcounter.constants import VIDEO_FRAME_SKIP
 from blinkcounter.core.blink_detector import (
     QUALITY_THRESHOLD,
     BlinkStateMachine,
+    bright_eye_patches,
     calculate_detection_quality,
     calculate_ear,
     check_ear_symmetry,
@@ -120,6 +121,8 @@ class VideoAnalyzer:
             cuts: set[int] = set()
             cnn = EyeStateClassifier() if self._use_cnn else None
             processed = frame_number = 0
+            first_time = None
+            drifted = 0
             while True:
                 if cancelled and cancelled():
                     raise CancelledError()
@@ -131,6 +134,17 @@ class VideoAnalyzer:
                 if index % self._step:
                     continue
 
+                # Some decoders report zero for every timestamp, or only on
+                # the last frame. Look for sustained positive timestamp data.
+                if drifted < 3:
+                    time_ms = cap.get(cv2.CAP_PROP_POS_MSEC)
+                    if first_time is None:
+                        first_time = time_ms
+                    expected = first_time + 1000 * index / fps
+                    if time_ms > first_time and abs(time_ms - expected) >= 100:
+                        drifted += 1
+                    else:
+                        drifted = 0
                 faces = tracker.process_frame(frame, index / fps)
                 if tracker.scene_changed:
                     machines.clear()
@@ -215,6 +229,8 @@ class VideoAnalyzer:
             persons=persons,
             frame_step=self._step,
             detector=detector,
+            scene_cuts=frozenset(cuts),
+            irregular_timing=drifted >= 3,
         )
 
     def _measure(
@@ -242,7 +258,8 @@ class VideoAnalyzer:
             and box[2] - box[0] >= MIN_EYE_BOX_WIDTH
             and box[1] < box[3]
         )
-        person.samples.append(EyeSample(index, ear, usable, box))
+        bright = usable and bright_eye_patches(frame, box)
+        person.samples.append(EyeSample(index, ear, usable, box, bright))
 
         if not usable:
             if self._strict:

@@ -99,6 +99,8 @@ vision model ID if needed. The app never switches providers on failure.
    using your account quota. The app attaches a single numbered image of
    five to nine eye crops and their times relative to the selected frame.
    It does not attach the video, audio, source name or face embeddings.
+   The preview stops at scene cuts, track gaps and rejected measurements.
+   If too few frames remain, use the player to review the event locally.
 3. The reviewer labels each crop and suggests **Likely blink**, **Unlikely
    blink** or **Unclear**. A positive suggestion requires an open–closed–open
    sequence in the returned states. Only your decisions change the count.
@@ -171,8 +173,11 @@ The review screen, **Compare**, command line and summary CSV call out
 measurements worth checking. Under 30 usable seconds, a single correction
 changes the rate by more than 2 blinks/min. Other prompts flag less than 75%
 clip coverage, fewer than 15 samples/s after frame skipping, or an eye region
-under 64 pixels wide for most measured frames. These checks describe the
-video and cannot establish that every blink was found. A blank rate means
+under 64 pixels wide for most measured frames. Persistent bright patches
+over both eyes prompt a glare check. When frame timestamps are available,
+three consecutive readings at least 100 ms away from the frame clock
+trigger a timing warning. The app still uses frame number divided by fps.
+These checks cannot establish that every blink was found. A blank rate means
 there was less than one usable second or sampling was too slow for the timing
 rules. A measured zero means no blinks were counted in the usable time.
 

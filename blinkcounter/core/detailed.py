@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import dist, hypot, isfinite
 from operator import attrgetter
 
@@ -15,7 +15,7 @@ from blinkcounter.constants import (
     MAX_BLINK_DURATION_MS,
     MIN_BLINK_DURATION_MS,
 )
-from blinkcounter.core.blink_detector import calculate_ear, eye_box
+from blinkcounter.core.blink_detector import bright_eye_patches, calculate_ear, eye_box
 from blinkcounter.core.local_blinks import continuous_runs
 from blinkcounter.core.models import BlinkEvent, EyeSample, Person
 from blinkcounter.services.landmarker import SetupError, load_model
@@ -156,6 +156,8 @@ class DetailedDetector:
                 )
                 if measured:
                     sample, score = measured
+                    if bright_eye_patches(frame, sample.box):
+                        sample = replace(sample, bright_patches=True)
                     person.samples.append(sample)
                     self.scores.setdefault(person.id, {})[index] = score
                     return

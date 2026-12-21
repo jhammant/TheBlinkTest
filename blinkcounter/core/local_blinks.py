@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from math import hypot
 from operator import attrgetter
 
@@ -17,9 +17,9 @@ from blinkcounter.core.models import BlinkEvent, EyeSample, Person
 
 
 def continuous_runs(
-    samples: list[EyeSample], step: int, cuts: set[int]
+    samples: list[EyeSample], step: int, cuts: Set[int]
 ) -> Iterator[list[EyeSample]]:
-    """A recovered blink needs an uninterrupted view of the same pair of eyes."""
+    """Split eye measurements at scene changes, lost tracks and rejected frames."""
     run: list[EyeSample] = []
     for sample in samples:
         if run and (

@@ -12,6 +12,7 @@ from statistics import median
 from typing import TYPE_CHECKING
 
 from blinkcounter.constants import CONSECUTIVE_FRAMES_FOR_BLINK, MAX_BLINK_DURATION_MS
+from blinkcounter.core.local_blinks import continuous_runs
 from blinkcounter.core.models import AnalysisResult, BatchResult, BlinkEvent, EyeSample, Person
 
 if TYPE_CHECKING:
@@ -55,6 +56,20 @@ class ReviewTrack:
         self.person = person
         self.items = [ReviewItem(event, flag=self._flag(event)) for event in person.blink_events]
 
+    def event_samples(self, event: BlinkEvent, margin: float) -> list[EyeSample]:
+        """Include only neighboring samples in the same continuous shot as the event."""
+        fps = self.video.fps
+        samples = self.person.samples
+        start, end = round(event.timestamp * fps), round(event.end * fps)
+        first = bisect_left(samples, start - margin * fps, key=lambda s: s.frame)
+        last = bisect_right(samples, end + margin * fps, key=lambda s: s.frame)
+        for run in continuous_runs(
+            samples[first:last], self.video.frame_step, self.video.scene_cuts
+        ):
+            if run[0].frame <= start and run[-1].frame >= end:
+                return run
+        return []
+
     def _flag(self, event: BlinkEvent) -> str:
         """Explain inspectable edge cases without assigning a probability."""
         samples = self.person.samples
@@ -63,16 +78,19 @@ class ReviewTrack:
         fps = self.video.fps
         start = round(event.timestamp * fps)
         end = round(event.end_timestamp * fps)
-        lo = bisect_left(samples, start - 0.4 * fps, key=lambda s: s.frame)
-        hi = bisect_right(samples, end + 0.1 * fps, key=lambda s: s.frame)
-        nearby = samples[lo:hi]
-        cycle = [s for s in nearby if start <= s.frame <= end]
-        if len(cycle) < (end - start) // self.video.frame_step + 1 or any(
-            not s.usable for s in cycle
-        ):
+        detailed = self.video.detector == "Detailed"
+        nearby = self.event_samples(event, 0.3 if detailed else 0.4)
+        if not nearby:
             return "Frame gap"
-        before = [s.ear for s in nearby if s.frame < start and s.usable]
-        if len(before) >= 3 and event.ear_value > 0.65 * median(before):
+        before = [s.ear for s in nearby if s.frame < start]
+        if detailed:
+            # Mesh landmarks can close more completely than the dlib points.
+            # Inspect residual opening against the more open side of the dip.
+            after = [s.ear for s in nearby if s.frame > end]
+            levels = [median(side) for side in (before, after) if len(side) >= 3]
+            if levels and event.ear_value > 0.40 * max(levels):
+                return "Shallow dip"
+        elif len(before) >= 3 and event.ear_value > 0.65 * median(before):
             return "Shallow dip"
         if event.duration_ms < 90:
             return "Brief dip"
@@ -102,14 +120,20 @@ class ReviewTrack:
         return self.video.sample_fps * MAX_BLINK_DURATION_MS >= 1000 * CONSECUTIVE_FRAMES_FOR_BLINK
 
     @cached_property
-    def _small_eyes(self) -> bool:
+    def _eye_notes(self) -> tuple[str, ...]:
         # The samples do not change when the reviewer edits the event list.
-        small = total = 0
+        small = bright = total = 0
         for sample in self.person.samples:
             if sample.usable:
                 total += 1
                 small += sample.box[2] - sample.box[0] < 64
-        return 2 * small > total
+                bright += sample.bright_patches
+        notes = []
+        if 2 * small > total:
+            notes.append("Eye region usually under 64 px wide.")
+        if 2 * bright > total:
+            notes.append("Bright patches over both eyes. Check for glare.")
+        return tuple(notes)
 
     @property
     def rate_notes(self) -> tuple[str, ...]:
@@ -129,8 +153,9 @@ class ReviewTrack:
             notes.append(f"{self.coverage:.0%} of the clip measured.")
         if hz < 15:
             notes.append(f"{hz:.1f} samples/s can miss brief blinks.")
-        if self._small_eyes:
-            notes.append("Eye region usually under 64 px wide.")
+        if self.video.irregular_timing:
+            notes.append("Uneven frame timing. Times and rates are approximate.")
+        notes.extend(self._eye_notes)
         return tuple(notes)
 
     @property

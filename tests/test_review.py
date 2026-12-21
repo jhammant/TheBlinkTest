@@ -1,6 +1,7 @@
 """A decision changes the reviewed count only. Evidence contains only eye pixels."""
 
 import csv
+from dataclasses import replace
 
 import cv2
 import numpy as np
@@ -169,6 +170,43 @@ def test_intentional_frame_stride_is_not_a_tracking_gap():
     assert ReviewSession(video).tracks[0].items[0].flag == "Frame gap"
 
 
+@pytest.mark.parametrize("bright", [59, 60, 61])
+def test_persistent_highlights_and_irregular_timing_are_advisory(session, tmp_path, bright):
+    (track,) = session.tracks
+    track.video.irregular_timing = True
+    track.person.samples = [
+        replace(s, bright_patches=s.frame < bright) for s in track.person.samples
+    ]
+    track.person.samples.append(EyeSample(120, 0, False, (10, 10, 110, 50), True))
+    output = tmp_path / "rates.csv"
+
+    session.export(output, events=False)
+
+    with output.open() as handle:
+        (row,) = csv.DictReader(handle)
+    assert ("glare" in row["Rate notes"]) == (bright > 60)
+    assert "Uneven frame timing" in row["Rate notes"]
+    assert track.rate == 20
+    assert track.count == 1
+
+
+def test_detailed_shallow_dip_uses_nearby_opening_in_the_same_shot(session):
+    (track,) = session.tracks
+    track.video.detector = "Detailed"
+    track.video.scene_cuts = frozenset({28})
+    track.person.samples = [
+        replace(s, ear=0.11 if 30 <= s.frame < 36 else 0.22) for s in track.person.samples
+    ]
+
+    (review,) = ReviewSession(track.video).tracks
+    assert review.items[0].flag == "Shallow dip"
+    assert review.rate == 20
+
+    track.video.scene_cuts = frozenset({28, 37})
+    (review,) = ReviewSession(track.video).tracks
+    assert not review.items[0].flag
+
+
 def test_csv_escapes_model_text_that_could_execute_as_a_formula(session, tmp_path):
     (track,) = session.tracks
     track.items[0].advice = Advice("=1+1", "Unclear", "  +1", ("open",) * 9)
@@ -235,6 +273,23 @@ def test_selected_sequence_contains_eyes_not_surrounding_pixels(session):
 def test_no_contact_sheet_across_tracking_gap(session):
     (track,) = session.tracks
     track.person.samples.pop(31)
+    with pytest.raises(ValueError, match="consecutive"):
+        select_samples(track, track.items[0].event)
+
+
+@pytest.mark.parametrize("boundary", ["rejected", "cut"])
+def test_review_context_stops_at_invalid_frames_and_cuts(session, boundary):
+    (track,) = session.tracks
+    if boundary == "rejected":
+        track.person.samples[28] = replace(track.person.samples[28], usable=False)
+        track.person.samples[38] = replace(track.person.samples[38], usable=False)
+    else:
+        track.video.scene_cuts = frozenset({29, 38})
+
+    selected = select_samples(track, track.items[0].event)
+
+    assert [s.frame for s in selected] == list(range(29, 38))
+    track.video.scene_cuts = frozenset({31})
     with pytest.raises(ValueError, match="consecutive"):
         select_samples(track, track.items[0].event)
 

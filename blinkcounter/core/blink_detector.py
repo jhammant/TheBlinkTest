@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections import deque
 
+import cv2
 import numpy as np
 
 from blinkcounter.constants import (
@@ -30,6 +31,29 @@ def eye_box(eyes: np.ndarray, width: int, height: int) -> tuple[int, int, int, i
         min(width, math.ceil(x2 + pad_x)),
         min(height, math.ceil(center + half_height)),
     )
+
+
+def bright_eye_patches(frame: np.ndarray, box: tuple[int, int, int, int]) -> bool:
+    """Find large bright patches over both eyes, without retaining any pixels."""
+    left, top, right, bottom = box
+    strip = frame[top:bottom, left:right]
+    if not strip.size:
+        return False
+    gray = cv2.cvtColor(strip, cv2.COLOR_BGR2GRAY)
+    height, width = gray.shape
+    average = cv2.mean(gray)[0]
+    threshold = max(155, average + 45)
+    # Compare the central band of each eye to the entire surrounding strip.
+    # Requiring two bright areas avoids flagging a single catchlight or sclera.
+    half = max(1, round(0.08 * width))
+    band = gray[max(0, height // 2 - half) : height // 2 + half]
+    for center in (0.22, 0.78):
+        patch = band[:, round(width * (center - 0.1)) : round(width * (center + 0.1))]
+        if not patch.size or cv2.mean(patch)[0] <= average:
+            return False
+        if np.count_nonzero(patch > threshold) < 0.10 * patch.size:
+            return False
+    return True
 
 
 def calculate_ear(eye_landmarks: np.ndarray) -> float:

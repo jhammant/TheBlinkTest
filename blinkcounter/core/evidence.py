@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from bisect import bisect_left
 from dataclasses import dataclass
 from typing import Callable
 
@@ -24,12 +24,7 @@ class EyeSequence:
 def select_samples(track: ReviewTrack, event: BlinkEvent) -> list[EyeSample]:
     """Select before, trough and recovery frames without crossing a track gap."""
     fps = track.video.fps
-    samples = track.person.samples
-    first = bisect_left(samples, (event.timestamp - 0.18) * fps, key=lambda s: s.frame)
-    last = bisect_right(
-        samples, ((event.end_timestamp or event.peak) + 0.18) * fps, key=lambda s: s.frame
-    )
-    window = samples[first:last]
+    window = track.event_samples(event, 0.18)
     peak = round(event.peak * fps)
     center = bisect_left(window, peak, key=lambda s: s.frame)
     if (
