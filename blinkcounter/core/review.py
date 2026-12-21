@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import csv
 from bisect import bisect_left, bisect_right
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 from functools import cached_property
 from math import ceil
@@ -13,7 +13,7 @@ from statistics import median
 from typing import TYPE_CHECKING, TextIO
 
 from blinkcounter.constants import CONSECUTIVE_FRAMES_FOR_BLINK, MAX_BLINK_DURATION_MS
-from blinkcounter.core.local_blinks import continuous_runs
+from blinkcounter.core.local_blinks import continuous_runs, inspection_frames
 from blinkcounter.core.models import AnalysisResult, BatchResult, BlinkEvent, EyeSample, Person
 
 if TYPE_CHECKING:
@@ -25,6 +25,7 @@ class Decision(Enum):
     PENDING = "Detected"
     KEEP = "Kept"
     EXCLUDE = "Excluded"
+    UNCOUNTED = "Uncounted"
 
 
 @dataclass(eq=False)
@@ -40,7 +41,7 @@ class ReviewItem:
 
     @property
     def counted(self) -> bool:
-        return self.decision != Decision.EXCLUDE
+        return self.decision in {Decision.PENDING, Decision.KEEP}
 
     @property
     def status(self) -> str:
@@ -88,6 +89,52 @@ class ReviewTrack:
         self.video = video
         self.person = person
         self.items = [ReviewItem(event, flag=self._flag(event)) for event in person.blink_events]
+        # Looking at the trace must never insert events into the count.
+        self._inspections: dict[int, ReviewItem] = {}
+
+    @cached_property
+    def _dip_frames(self) -> tuple[int, ...]:
+        return tuple(
+            inspection_frames(
+                self.person, self.video.fps, self.video.frame_step, self.video.scene_cuts
+            )
+        )
+
+    def dip_frames(self) -> tuple[int, ...]:
+        """Keep detections and manual marks out of the navigation hints."""
+        if not self._dip_frames:
+            return ()
+        fps = self.video.fps
+        marked = set()
+        margin = int(0.12 * fps)
+        for item in self.items:
+            if item.manual:
+                frame = round(item.event.peak * fps)
+                marked.update(range(frame - margin, frame + margin + 1))
+        return tuple(frame for frame in self._dip_frames if frame not in marked)
+
+    def inspect_dip(self, frame: int) -> ReviewItem:
+        """Create a peak-only preview, separate from the editable event list."""
+        sample = self.sample_at(frame)
+        if not sample or frame not in self.dip_frames():
+            raise ValueError("Choose an uncounted dip in the current track.")
+        if frame not in self._inspections:
+            time = frame / self.video.fps
+            event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
+            self._inspections[frame] = ReviewItem(event, manual=True, decision=Decision.UNCOUNTED)
+        return self._inspections[frame]
+
+    def export_items(self) -> list[ReviewItem]:
+        """Include requested opinions, never untouched or merely visited hints."""
+        if not self._inspections:
+            return self.items
+        added = {round(i.event.peak * self.video.fps) for i in self.items if i.manual}
+        reviewed = [
+            item
+            for frame, item in self._inspections.items()
+            if item.advice is not None and frame not in added
+        ]
+        return sorted(self.items + reviewed, key=lambda item: item.event.peak)
 
     def event_samples(self, event: BlinkEvent, margin: float) -> list[EyeSample]:
         """Include only neighboring samples in the same continuous shot as the event."""
@@ -253,8 +300,12 @@ class ReviewTrack:
             event = item.event
             if event.timestamp - 0.08 <= time <= event.end + 0.08:
                 raise ValueError("An event already covers this frame. Select it in the list.")
-        event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
-        item = ReviewItem(event, manual=True, decision=Decision.KEEP)
+        if frame in self._inspections:
+            # Carry advice forward only for the exact frame the user reviewed.
+            item = replace(self._inspections[frame], decision=Decision.KEEP)
+        else:
+            event = BlinkEvent(time, self.person.id, sample.ear, peak_timestamp=time)
+            item = ReviewItem(event, manual=True, decision=Decision.KEEP)
         index = bisect_left(self.items, time, key=lambda i: i.event.peak)
         self.items.insert(index, item)
         return item
@@ -439,12 +490,15 @@ class ReviewSession:
                         ]
                     )
                     continue
-                for item in track.items:
+                for item in track.export_items():
                     event, advice = item.event, item.advice
+                    origin = "Manual" if item.manual else "Detector"
+                    if item.decision == Decision.UNCOUNTED:
+                        origin = "Trace"
                     writer.writerow(
                         row
                         + [
-                            "Manual" if item.manual else "Detector",
+                            origin,
                             "" if item.manual else f"{event.timestamp:.4f}",
                             f"{event.peak:.4f}",
                             "" if event.end_timestamp is None else f"{event.end_timestamp:.4f}",

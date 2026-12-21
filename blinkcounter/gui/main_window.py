@@ -541,6 +541,7 @@ class MainWindow(QMainWindow):
             "that frame. Keep or exclude a detection, or add a missed blink. "
             "K keeps a detection and X excludes it, then jumps to the next unchecked blink. "
             "F jumps to an unchecked gap, shallow dip or unusual duration. "
+            "D visits the amber rings. These dips stay out of the count until you add a blink. "
             "For clips over one minute, M shows rates by minute. "
             "Export events before leaving to save your edits.\n\n"
             "Astra is optional. You see the exact eye crops before sending them through Codex. "

@@ -169,6 +169,7 @@ class ResultsWidget(QWidget):
             ("K", lambda: self._decide_and_advance(Decision.KEEP)),
             ("X", lambda: self._decide_and_advance(Decision.EXCLUDE)),
             ("F", self._next_flag),
+            ("D", self._next_dip),
             ("M", self._by_minute),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
@@ -233,7 +234,8 @@ class ResultsWidget(QWidget):
         self.measured = label("", "value")
         self.coverage = label("", "value")
         self.coverage.setToolTip(
-            "Time with usable eye measurements divided by the entire video length."
+            "Time with usable eye measurements divided by the entire video length. "
+            "Even at full coverage the detector can miss blinks or count partial closures."
         )
         for name, value in (
             ("Blinks", self.count),
@@ -267,7 +269,16 @@ class ResultsWidget(QWidget):
         legend.setStyleSheet(f"color: {TEAL}")
         header.addWidget(legend)
         header.addStretch()
-        header.addWidget(label("Drag to seek", "small"))
+        self.seek_hint = label("Drag to seek", "small")
+        header.addWidget(self.seek_hint)
+        self.dips = button("", "ghost")
+        self.dips.setStyleSheet("color: #8C4E11; padding: 2px 4px; font-size: 13px;")
+        self.dips.setToolTip(
+            "Review an uncounted drop in eye opening (D). It could be a blink, a glance "
+            "or a tracking error. Only adding a blink changes the total."
+        )
+        self.dips.clicked.connect(self._next_dip)
+        header.addWidget(self.dips)
         self.by_minute = button("By minute", "ghost", "chart", BLUE)
         self.by_minute.setToolTip("Compare rates across each minute of this track (M)")
         self.by_minute.clicked.connect(self._by_minute)
@@ -279,6 +290,7 @@ class ResultsWidget(QWidget):
         box.addLayout(header)
         self.timeline = Timeline()
         self.timeline.seek.connect(self._scrub)
+        self.timeline.inspect_dip.connect(self._show_dip)
         box.addWidget(self.timeline)
         return panel
 
@@ -350,6 +362,13 @@ class ResultsWidget(QWidget):
                 lambda checked, d=decision: self._decide(d if checked else Decision.PENDING)
             )
             actions.addWidget(control)
+        self.add_dip = button("Count this dip", "keep", "plus", TEAL)
+        self.add_dip.setToolTip("Add a manual blink at the selected dip's lowest frame.")
+        self.add_dip.clicked.connect(self._add_dip)
+        self.next_dip = button("Next dip")
+        self.next_dip.clicked.connect(self._next_dip)
+        actions.addWidget(self.add_dip)
+        actions.addWidget(self.next_dip)
         layout.addLayout(actions)
         self.ask = button("Review with Astra", "astra", "astra", "#423CA7")
         self.ask.clicked.connect(self._ask)
@@ -430,10 +449,12 @@ class ResultsWidget(QWidget):
             self.player.seek(round(item.event.peak * self.track.video.fps))
 
     def _select(self, row: int, *, seek: bool = True) -> None:
+        item = self.track.items[row] if self.track and 0 <= row < len(self.track.items) else None
+        self._preview(item, seek=seek)
+
+    def _preview(self, item: ReviewItem | None, *, seek: bool = True) -> None:
         self.pause()
-        self.item = (
-            self.track.items[row] if self.track and 0 <= row < len(self.track.items) else None
-        )
+        self.item = item
         self.timeline.selected = self.item
         self.timeline.invalidate()
         self.sequence = None
@@ -442,8 +463,13 @@ class ResultsWidget(QWidget):
             event = self.item.event
             if seek:
                 self.player.seek(round(event.peak * self.track.video.fps))
-            self.selected.setText(f"{clock_text(event.peak)}   EAR {event.ear_value:.3f}")
-            self.selected.setToolTip("Time and eye aspect ratio at the lowest point of this event.")
+            detail = (
+                "Uncounted" if item.decision == Decision.UNCOUNTED else f"EAR {event.ear_value:.3f}"
+            )
+            self.selected.setText(f"{clock_text(event.peak)}   {detail}")
+            self.selected.setToolTip(
+                f"Eye aspect ratio at the lowest point is {event.ear_value:.3f}."
+            )
             try:
                 self.sequence = self.item.reviewed_sequence or eye_sequence(
                     self.track,
@@ -476,6 +502,20 @@ class ResultsWidget(QWidget):
         self.progress.setVisible(not flags)
         self.next_flag.setVisible(bool(flags))
         self.next_flag.setText(f"Next flag ({len(flags)})")
+        dips = track.dip_frames() if track else ()
+        inspecting = bool(item and item.decision == Decision.UNCOUNTED)
+        self.seek_hint.setVisible(not dips)
+        self.dips.setVisible(bool(dips))
+        if inspecting:
+            frame = round(item.event.peak * track.video.fps)
+            self.dips.setText(f"○  Dip {dips.index(frame) + 1} of {len(dips)}")
+        else:
+            self.dips.setText(f"○  Review dips ({len(dips)})")
+        self.keep.setVisible(not inspecting)
+        self.exclude.setVisible(not inspecting)
+        self.add_dip.setVisible(inspecting)
+        self.next_dip.setVisible(inspecting and len(dips) > 1)
+        self.reset.setVisible(not inspecting)
         self.keep.setEnabled(bool(item and not item.manual))
         self.replay.setEnabled(bool(item))
         self.exclude.setEnabled(bool(item))
@@ -487,6 +527,11 @@ class ResultsWidget(QWidget):
         if item and item.advice:
             self.advice.setText(f"{item.advice.verdict}. {item.advice.evidence}")
             self.advice.setToolTip(f"{item.advice.model}   " + " → ".join(item.advice.states))
+        elif inspecting:
+            self.advice.setText(
+                "Check for a blink, a glance or tracking noise. This dip is uncounted."
+            )
+            self.advice.setToolTip("")
         else:
             self.advice.setText("Preview the eye crops before sending. You decide what counts.")
             self.advice.setToolTip("")
@@ -503,6 +548,28 @@ class ResultsWidget(QWidget):
             else:
                 self.events.setCurrentRow(index)
 
+    def _next_dip(self) -> None:
+        if not self.track or not (frames := self.track.dip_frames()):
+            return
+        frame = frames[0]
+        if self.item and self.item.decision == Decision.UNCOUNTED:
+            current = round(self.item.event.peak * self.track.video.fps)
+            frame = next((f for f in frames if f > current), frames[0])
+        self._show_dip(frame)
+
+    def _show_dip(self, frame: int) -> None:
+        self.events.blockSignals(True)
+        self.events.setCurrentRow(-1)
+        self.events.blockSignals(False)
+        self._preview(self.track.inspect_dip(frame))
+
+    def _add_dip(self) -> None:
+        if self.item and self.item.decision == Decision.UNCOUNTED:
+            frame = round(self.item.event.peak * self.track.video.fps)
+            self.player.seek(frame)
+            if not self.player.view.message:
+                self._add(frame)
+
     def _replay(self) -> None:
         if self.item:
             event = self.item.event
@@ -516,7 +583,7 @@ class ResultsWidget(QWidget):
         super().resizeEvent(event)
 
     def _decide(self, decision: Decision) -> None:
-        if not self.item:
+        if not self.item or self.item.decision == Decision.UNCOUNTED:
             return
         self.pause()
         if self.item.manual and decision == Decision.PENDING:
@@ -545,6 +612,8 @@ class ResultsWidget(QWidget):
             self.events.setCurrentRow(next((i for i in pending if i > current), pending[0]))
 
     def _reset(self) -> None:
+        if self.item and self.item.decision == Decision.UNCOUNTED:
+            return
         if self.item and self.item.manual:
             index = self.events.currentRow()
             self.track.items.remove(self.item)
@@ -581,7 +650,9 @@ class ResultsWidget(QWidget):
             if closest and abs(closest.event.peak - time) <= tolerance
             else -1
         )
-        if index != self.events.currentRow():
+        if index != self.events.currentRow() or (
+            self.item and self.item.decision == Decision.UNCOUNTED
+        ):
             self.events.blockSignals(True)
             self.events.setCurrentRow(index)
             self.events.blockSignals(False)

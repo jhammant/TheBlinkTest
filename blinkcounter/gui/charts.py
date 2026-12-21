@@ -17,6 +17,7 @@ class Timeline(QWidget):
     """Cache the waveform so playback only needs to move a playhead."""
 
     seek = pyqtSignal(int)
+    inspect_dip = pyqtSignal(int)
 
     def __init__(self) -> None:
         super().__init__()
@@ -31,7 +32,10 @@ class Timeline(QWidget):
         self.setMaximumHeight(165)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setAccessibleName("Eye openness over time")
-        self.setToolTip("Click or drag to seek. Higher values mean the eyelids are farther apart.")
+        self.setToolTip(
+            "Click or drag to seek. Higher values mean the eyelids are farther apart. "
+            "Click an amber ring to inspect an uncounted dip."
+        )
 
     def set_track(self, track: ReviewTrack | None) -> None:
         self.track = track
@@ -150,7 +154,11 @@ class Timeline(QWidget):
         pixel = -1
         for i in range(lo, hi):
             sample = samples[i]
-            if sample.frame != previous + 1 or not sample.usable:
+            if (
+                sample.frame != previous + track.video.frame_step
+                or sample.frame in track.video.scene_cuts
+                or not sample.usable
+            ):
                 finish_run()
             previous = sample.frame
             x = int(self._x(sample.frame / fps))
@@ -160,6 +168,14 @@ class Timeline(QWidget):
                     pixel = x
                 bucket.append(sample)
         finish_run()
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.setPen(QPen(QColor("#A45E12"), 1.6))
+        for frame in track.dip_frames():
+            if self.start <= frame / fps < self.end:
+                point = QPointF(self._x(frame / fps), 7)
+                painter.drawEllipse(point, 3.5, 3.5)
+                if self.selected and frame == round(self.selected.event.peak * fps):
+                    painter.drawEllipse(point, 6, 6)
         for item in track.items:
             if self.start <= item.event.peak <= self.end:
                 x = self._x(item.event.peak)
@@ -183,6 +199,19 @@ class Timeline(QWidget):
 
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
+            if self.track and event.position().y() <= 14:
+                fps = self.track.video.fps
+                distance, frame = min(
+                    (
+                        (abs(self._x(f / fps) - event.position().x()), f)
+                        for f in self.track.dip_frames()
+                        if self.start <= f / fps < self.end
+                    ),
+                    default=(float("inf"), -1),
+                )
+                if distance <= 6:
+                    self.inspect_dip.emit(frame)
+                    return
             self._scrub(event.position().x())
 
     def mouseMoveEvent(self, event) -> None:

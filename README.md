@@ -69,7 +69,11 @@ platform, use the default install with `.[gui]`.
    short replay, **Space** for play or pause and **←** or **→** for one frame.
 3. Drag along the eye-openness trace to look for missing blinks. Use **Zoom to
    6 s** for detail and **Add blink** at a missed closure. Blank spans indicate
-   missing or rejected measurements.
+   missing or rejected measurements. Click an amber ring or press **D** to
+   check an uncounted dip. Replay it, look for a closure and reopening, then
+   choose **Count this dip** to mark a manual blink at the selected low point.
+   **Next dip** leaves the count alone. The player’s **Add blink** button
+   marks the frame currently on screen.
 4. Use **Next flag** to inspect a shallow dip, a brief closure, a slow return
    or a tracking gap. Flags are review hints. **Keep** confirms a detection,
    **Exclude** removes it from the count, and undo restores the original entry.
@@ -103,7 +107,8 @@ with an account that can use a vision-capable model. The default is
 `gpt-6.3-astra`. Set `THEBLINKTEST_MODEL` to a different available Codex
 vision model ID if needed. The app never switches providers on failure.
 
-1. Select **Review with Astra** and inspect the exact image. Cancel if the
+1. Select a detection or an uncounted dip. Choose **Review with Astra** and
+   inspect the exact image. Cancel if the
    crops include the wrong person or anything you do not want to send.
 2. **Send eye crops** starts one [non-interactive Codex request](https://developers.openai.com/codex/noninteractive/)
    using your account quota. The app attaches a single numbered image of
@@ -117,6 +122,9 @@ vision model ID if needed. The app never switches providers on failure.
 4. **View Astra review** reopens the original sheet locally. Click a labeled
    crop to inspect that frame in the player. The event CSV pairs the ordered
    frame numbers with the returned eye states. It contains no images.
+   A reviewed dip that you leave uncounted is saved as `Trace` with
+   `Counted=0`. Adding that exact frame carries its review into a single
+   `Manual` row. Browsing dips locally adds no rows.
 
 Eye crops can identify people. Use footage you have permission to process and
 share. The CLI runs in a private temporary directory in read-only, ephemeral
@@ -166,6 +174,13 @@ against nearby open eyes. This catches changes in the person's baseline and
 can recover a brief dip after a squint. A recovered blink requires adjacent
 low samples, a visible reopening and an uninterrupted view within one shot.
 This pass is disabled when using the optional eye classifier.
+
+The reviewer separately marks pronounced dips in the trace for inspection
+when every frame is measured at 15 fps or faster. An amber ring marks a
+low point at most 70% of the nearby open-eye levels on both sides, in the
+same continuous shot and outside detected blinks. A single low frame can be
+enough for this hint. Downward glances, blur and tracking errors can all
+produce similar dips. There is no automatic correction.
 
 Detailed runs the [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/python)
 on each tracked face. It checks for a rise and fall in both eye closure

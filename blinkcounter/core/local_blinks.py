@@ -44,6 +44,39 @@ def _open_level(before: list[EyeSample], after: list[EyeSample], minimum: int) -
     return min(upper_quartile(before), upper_quartile(after))
 
 
+def inspection_frames(person: Person, fps: float, step: int, cuts: Set[int]) -> Iterator[int]:
+    """Navigate pronounced drops in opening outside detections, for review only.
+
+    A single low sample can come from blur, a glance or a short closure.
+    Require visible shoulders on both sides within one uninterrupted shot.
+    """
+    if step != 1 or fps < 15:
+        return
+    near = max(1, round(0.10 * fps))
+    radius = max(2, round(0.16 * fps))
+    flank = round(0.33 * fps)
+    margin = int(0.12 * fps)
+    covered = set()
+    for event in person.blink_events:
+        start = round(event.timestamp * fps) - margin
+        end = round(event.end * fps) + margin
+        covered.update(range(start, end + 1))
+
+    for run in continuous_runs(person.samples, step, cuts):
+        for i in range(near, len(run) - near):
+            peak = run[i]
+            if peak.frame in covered or peak.ear >= run[i - 1].ear or peak.ear > run[i + 1].ear:
+                continue
+            window = run[max(0, i - radius) : i + radius + 1]
+            if min(window, key=attrgetter("ear")) is not peak:
+                continue
+            level = _open_level(
+                run[max(0, i - flank) : i - near + 1], run[i + near : i + flank + 1], 2
+            )
+            if level > 0 and peak.ear <= 0.70 * level:
+                yield peak.frame
+
+
 def _travel(center: EyeSample, nearby: list[EyeSample]) -> float:
     """Maximum movement of the eye region in units of its width."""
     left, top, right, bottom = center.box

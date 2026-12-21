@@ -396,6 +396,95 @@ def test_undersampled_source_does_not_lower_a_matched_total(window):
     dialog.close()
 
 
+def test_review_trace_dips_without_counting_until_added(window, tmp_path):
+    source = demo_result()
+    del source.persons[0].blink_events[:2]
+    window.show_result(source, demo=True)
+    result = window.results
+    first, second = result.track.dip_frames()
+    assert result.dips.isVisible()
+    assert result.count.text() == "4"
+    assert not result.add_dip.isVisible()
+
+    QTest.mouseClick(result.dips, CLICK)
+    assert result.item.status == "Uncounted"
+    assert result.events.currentRow() == -1
+    assert result.player.frame == first and first in result.sequence.frames
+    assert result.add_dip.isVisible() and result.next_dip.isVisible()
+    assert not result.keep.isVisible() and not result.exclude.isVisible()
+    QTest.keyClick(window.export, Qt.Key.Key_K)
+    QTest.keyClick(window.export, Qt.Key.Key_X)
+    assert result.count.text() == "4" and not result.dirty
+    QTest.keyClick(window.export, Qt.Key.Key_D)
+    assert result.player.frame == second
+    result.next_dip.click()
+    assert result.player.frame == first
+    result.events.setCurrentRow(0)
+    assert result.keep.isVisible() and not result.add_dip.isVisible()
+    x = round(result.timeline._x(second / source.fps))
+    QTest.mouseClick(result.timeline, CLICK, pos=QPoint(x, 7))
+    assert result.player.frame == second
+    result.replay.click()
+    assert result.player.timer.isActive()
+    result.add_dip.click()
+
+    assert result.item.manual and result.item.status == "Added"
+    assert result.player.frame == second
+    assert result.count.text() == "5" and result.dirty
+    assert result.track.dip_frames() == (first,)
+    path = tmp_path / "decisions.csv"
+    result.session.export(path, events=True)
+    with path.open() as handle:
+        rows = list(csv.DictReader(handle))
+    assert len(rows) == 5
+    assert rows[0]["Origin"] == "Manual" and rows[0]["Counted"] == "1"
+    result.reset.click()
+    assert result.track.dip_frames() == (first, second)
+    assert result.count.text() == "4"
+
+
+def test_dip_review_is_opt_in_and_does_not_count_model_advice(window, monkeypatch):
+    source = demo_result()
+    source.persons[0].blink_events.clear()
+    window.show_result(source, demo=True)
+    result = window.results
+    seen = []
+
+    def review(sequence, model, **kwargs):
+        seen.append(sequence)
+        return astra.Advice(model, "Likely blink", "Reopens", ("open",) * len(sequence.frames))
+
+    def respond(confirm):
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, ReviewDialog):
+            QTest.mouseClick(dialog.send if confirm else dialog.cancel, CLICK)
+        elif dialog:
+            dialog.reject()
+
+    monkeypatch.setattr(astra, "review", review)
+    result.dips.click()
+    QTimer.singleShot(25, lambda: respond(False))
+    result.ask.click()
+    assert not seen and not result.dirty
+    QTimer.singleShot(25, lambda: respond(True))
+    result.ask.click()
+    assert seen == [result.sequence]
+    assert result.item.status == "Uncounted" and result.count.text() == "0"
+    assert result.track.minutes()[0].count == 0
+    assert result.dirty
+    result._scrub(90)
+    assert result.item is None and not result.ask.isEnabled()
+    result.dips.click()
+    assert result.ask.text() == "View Astra review"
+    result.add_dip.click()
+    assert result.item.advice.verdict == "Likely blink"
+    assert result.count.text() == "1"
+    assert len(result.track.export_items()) == 1
+    result.reset.click()
+    assert len(seen) == 1 and result.count.text() == "0"
+    assert result.track.export_items()[0].status == "Uncounted"
+
+
 def test_next_flag_wraps_and_stops_showing_after_decisions(window):
     demo = demo_result()
     for index in (1, 4):

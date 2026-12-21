@@ -100,7 +100,7 @@ class ReviewWorker(QThread):
 class ReviewDialog(QDialog):
     def __init__(self, sequence: EyeSequence, model: str, parent: QWidget) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Review a single blink")
+        self.setWindowTitle("Review an eye sequence")
         self.sequence = sequence
         self.model = model
         self.worker = None
