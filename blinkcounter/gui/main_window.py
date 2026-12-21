@@ -27,7 +27,7 @@ from PyQt6.QtWidgets import (
 from blinkcounter.core.models import VideoSource
 from blinkcounter.gui.demo import DemoPanel, demo_result
 from blinkcounter.gui.theme import BLUE, MUTED, Selector, button, icon, label, rule
-from blinkcounter.sample_videos import SAMPLE_VIDEOS
+from blinkcounter.sample_videos import SAMPLE_VIDEOS, youtube_label
 from blinkcounter.services import landmarker
 
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v")
@@ -166,15 +166,14 @@ class Sources(QWidget):
         links = QHBoxLayout()
         links.addWidget(label("YouTube link", "bold"))
         links.addStretch()
-        examples = button("Examples", "ghost")
-        examples.setToolTip("Choose a sample YouTube link")
-        menu = QMenu(examples)
-        for sample in SAMPLE_VIDEOS:
-            menu.addAction(
-                sample["label"], lambda checked=False, url=sample["url"]: self.url.setText(url)
-            )
-        examples.setMenu(menu)
-        links.addWidget(examples)
+        self.examples = button("Examples", "ghost")
+        self.examples.setToolTip("Choose a link. Videos download only when you start analysis.")
+        menu = QMenu(self.examples)
+        for video_id, title in SAMPLE_VIDEOS.items():
+            url = f"https://www.youtube.com/watch?v={video_id}"
+            menu.addAction(title, lambda checked=False, link=url: self.url.setText(link))
+        self.examples.setMenu(menu)
+        links.addWidget(self.examples)
         controls.addLayout(links)
         entry = QHBoxLayout()
         self.url = QLineEdit()
@@ -265,8 +264,18 @@ class Sources(QWidget):
         )
         self.add_sources(files)
 
+    def _queued(self, path: str) -> bool:
+        if path in self.paths:
+            return True
+        # Sharing parameters and start times still analyze the same full video.
+        video_id = VideoSource(path).youtube_id
+        return video_id is not None and any(
+            VideoSource(other).youtube_id == video_id for other in self.paths
+        )
+
     def _refresh_action(self) -> None:
-        count = len(self.paths) + bool(self.url.text().strip())
+        link = self.url.text().strip()
+        count = len(self.paths) + (bool(link) and not self._queued(link))
         action = f"Analyze {count} videos" if count > 1 else "Analyze video"
         if self.setup_action == "install":
             action = "Show MediaPipe setup instructions"
@@ -290,19 +299,21 @@ class Sources(QWidget):
             return
         self.message.hide()
         for path in paths:
-            remote = VideoSource(path).is_youtube
+            source = VideoSource(path)
+            remote = source.is_youtube
             if not remote:
                 local = Path(path).expanduser()
                 if local.suffix.lower() not in VIDEO_EXTENSIONS or not local.is_file():
                     self.show_error("Choose a supported local video file or a YouTube video link.")
                     continue
                 path = str(local.resolve())
-            if path in self.paths:
+            if self._queued(path):
                 continue
             self.paths.append(path)
-            row = QListWidgetItem(
-                icon("link" if remote else "video", BLUE), path if remote else Path(path).name
-            )
+            title = path if remote else Path(path).name
+            if video_id := source.youtube_id:
+                title = youtube_label(video_id)
+            row = QListWidgetItem(icon("link" if remote else "video", BLUE), title)
             row.setToolTip(path)
             self.list.addItem(row)
             self.list.clearSelection()

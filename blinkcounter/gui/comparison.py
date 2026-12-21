@@ -22,13 +22,14 @@ from PyQt6.QtWidgets import (
 from blinkcounter.core.models import AnalysisResult, VideoSource
 from blinkcounter.core.review import ReviewSession
 from blinkcounter.gui.theme import BLUE, INK, bgr_image, button, label
+from blinkcounter.sample_videos import youtube_label
 
 
 def video_name(video: AnalysisResult) -> str:
     source = video.video_source
     link = VideoSource(source)
     if video_id := link.youtube_id:
-        return f"YouTube · {video_id}"
+        return youtube_label(video_id)
     return source if link.is_youtube else Path(source).name
 
 

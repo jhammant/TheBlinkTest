@@ -14,12 +14,13 @@ from PyQt6.QtCore import QPoint, Qt, QTimer
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
-from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson
-from blinkcounter.gui.comparison import Comparison
+from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson, VideoSource
+from blinkcounter.gui.comparison import Comparison, video_name
 from blinkcounter.gui.demo import demo_result
 from blinkcounter.gui.main_window import MainWindow
 from blinkcounter.gui.review_dialog import AdviceDialog, ReviewDialog
 from blinkcounter.gui.theme import install_theme
+from blinkcounter.sample_videos import SAMPLE_VIDEOS
 from blinkcounter.services import astra, landmarker
 
 CLICK = Qt.MouseButton.LeftButton
@@ -350,6 +351,37 @@ def test_queue_url_validation_and_deduplication(window, tmp_path):
     assert sources.list.count() == 2
     sources.remove_selected()
     assert sources.paths == [str(clip.resolve())]
+
+
+def test_examples_have_consistent_names_and_never_start_automatically(window):
+    sources = window.sources
+    actions = sources.examples.menu().actions()
+    assert len(actions) == len(SAMPLE_VIDEOS) > 1
+    for action, (video_id, title) in zip(actions, SAMPLE_VIDEOS.items()):
+        action.trigger()
+        url = sources.url.text()
+        assert VideoSource(url).youtube_id == video_id
+        assert action.text() == title == video_name(AnalysisResult(url, 30, 30, 900))
+        assert window.worker is None
+        sources.add_link()
+        assert sources.list.currentItem().text() == title
+        assert sources.list.currentItem().toolTip() == url
+    assert len(sources.paths) == len(SAMPLE_VIDEOS)
+
+
+def test_shared_links_do_not_double_count_the_same_video(window):
+    sources = window.sources
+    original = "https://youtu.be/H8VdMxTxgKA?t=13"
+    sources.add_sources([original])
+    sources.url.setText("https://www.youtube.com/watch?v=H8VdMxTxgKA&list=sample")
+    assert sources.start.text() == "Analyze video"
+
+    sources.add_link()
+    sources.add_sources(["https://youtube.com/shorts/H8VdMxTxgKA"])
+
+    assert sources.paths == [original]
+    assert sources.list.count() == 1
+    assert sources.list.item(0).toolTip() == original
 
 
 def test_real_worker_handles_video_with_no_faces(window, tmp_path):

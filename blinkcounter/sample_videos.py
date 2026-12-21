@@ -1,33 +1,14 @@
-"""Built-in sample YouTube URLs for testing blink rate analysis.
+"""Short public examples. The desktop uses these labels without querying YouTube."""
 
-These are public videos of well-known figures used as examples.
-Replace with your own URLs for actual analysis.
-"""
+SAMPLE_VIDEOS = {
+    "HVgFPheIoqo": "Video CV · 40 s",
+    "H8VdMxTxgKA": "Introduction with slides · 1 min 20 s",
+    "WidFT0_dAbg": "Speaker with glasses · 1 min 28 s",
+    "wykdoHz4Nfs": "No-blinking challenge · 1 min 30 s",
+    "naIkpQ_cIt0": "Two-person interview · 1 min 45 s",
+    "qHDe6likyEY": "On-screen blink counter · 2 min 1 s",
+}
 
-SAMPLE_VIDEOS = [
-    {
-        "label": "TV Character - No Blinking Challenge (expect very low rate)",
-        "url": "https://www.youtube.com/watch?v=wykdoHz4Nfs",
-        "note": "Character known for not blinking — good baseline test",
-    },
-    {
-        "label": "Political Debate (multi-person, stress conditions)",
-        "url": "https://www.youtube.com/watch?v=smkyorC5qwc",
-        "note": "Good multi-person test with subjects under pressure",
-    },
-    {
-        "label": "News Interview (baseline normal rate)",
-        "url": "https://www.youtube.com/watch?v=PtjkQJMBl5Q",
-        "note": "Professional on-camera presence, expect normal blink rate",
-    },
-    {
-        "label": "Poker Player (trained blink control)",
-        "url": "https://www.youtube.com/watch?v=VGNMDBfrb3g",
-        "note": "Professional poker player, may show controlled low blink rate",
-    },
-    {
-        "label": "Job Interview (normal conversational blinking)",
-        "url": "https://www.youtube.com/watch?v=naIkpQ_cIt0",
-        "note": "Normal conversation setting for baseline comparison",
-    },
-]
+
+def youtube_label(video_id: str) -> str:
+    return SAMPLE_VIDEOS.get(video_id, f"YouTube · {video_id}")

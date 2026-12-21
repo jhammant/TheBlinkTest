@@ -60,8 +60,10 @@ platform, use the default install with `.[gui]`.
 
 ## Review a video
 
-1. Start `theblinktest gui` and drop in one or more videos. You can also add
-   direct YouTube links. Choose **Analyze** to start the queue.
+1. Start `theblinktest gui` and drop in one or more videos. Paste a direct
+   YouTube link or choose a short clip from **Examples**. The queue treats
+   sharing and timestamp links for the same video as one full video.
+   Choose **Analyze** to start downloads and analysis.
 2. Pick a person and click an event. The player jumps to the lowest measured
    eye opening. Click a crop to see that frame at full size. Press **R** for a
    short replay, **Space** for play or pause and **←** or **→** for one frame.
