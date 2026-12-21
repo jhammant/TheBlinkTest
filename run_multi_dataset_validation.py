@@ -14,6 +14,7 @@ Usage:
 import argparse
 import json
 import math
+from bisect import bisect_left, bisect_right
 from pathlib import Path
 from statistics import mean
 
@@ -190,6 +191,57 @@ def match_blinks(
     }
 
 
+def _seconds_in_minute(frames: list[int], start: int, fps: float) -> float:
+    """Intersect sorted, full-resolution frame spans with [start, start + 60)."""
+    left, right = start * fps, (start + 60) * fps
+    first = bisect_right(frames, left - 1)
+    last = bisect_left(frames, right)
+    overlap = sum(min(right, f + 1) - max(left, f) for f in frames[first:last])
+    return min(60.0, overlap / fps)
+
+
+def score_minutes(video, review, gt_frames: list[int], visible_frames: list[int] | None = None):
+    """Compare whole minutes on the video clock, keeping the same track throughout."""
+    size = int(video.duration_seconds // 60)
+    if not size:
+        return []
+    intervals = review.minutes() if hasattr(review, "minutes") else None
+    # The first reviewer (d823f51) kept the full trace but lacked a minute view.
+    if review and intervals is None:
+        samples = [s.frame for s in review.person.samples if s.usable]
+    scores = []
+    for i in range(size):
+        start = 60 * i
+        visible = (
+            60.0 if visible_frames is None else _seconds_in_minute(visible_frames, start, video.fps)
+        )
+        if visible < 1:
+            continue
+        gt = sum(start <= f / video.fps < start + 60 for f in gt_frames)
+        reference = 60 * gt / visible
+        usable, count, rate = 0.0, None, None
+        if intervals is not None:
+            row = intervals[i]
+            usable, count, rate = row.usable, row.count, row.rate
+        elif review:
+            usable = _seconds_in_minute(samples, start, video.fps)
+            count = sum(start <= e.timestamp < start + 60 for e in review.person.blink_events)
+            rate = 60 * count / usable if usable >= 1 else None
+        scores.append(
+            {
+                "start_s": start,
+                "visible_seconds": visible,
+                "analyzable_seconds": usable,
+                "gt_count": gt,
+                "det_count": count,
+                "bpm_reference": reference,
+                "bpm_detected": rate,
+                "bpm_absolute_error": abs(rate - reference) if rate is not None else None,
+            }
+        )
+    return scores
+
+
 def analyze_subject(
     video_path: str,
     gt_frames: list[int],
@@ -217,11 +269,13 @@ def analyze_subject(
     metrics["detector"] = detector
     metrics["frames_processed"] = result.frames_processed
     detected_rate = None
+    review = None
     if main is not None:
         if hasattr(main, "measured_seconds"):
             from blinkcounter.core.review import ReviewTrack
 
-            detected_rate = ReviewTrack(result, main).rate
+            review = ReviewTrack(result, main)
+            detected_rate = review.rate
         elif max(main.analyzable_duration, main.total_visible_duration) >= 1:
             detected_rate = main.blinks_per_minute
     duration = result.duration_seconds
@@ -236,20 +290,28 @@ def analyze_subject(
     )
     metrics["visible_seconds"] = main.total_visible_duration if main else 0.0
     metrics["analyzable_seconds"] = main.analyzable_duration if main else 0.0
+    metrics["minutes"] = score_minutes(result, review, gt_frames)
     return metrics
 
 
-def rate_summary(rows: list[dict]) -> dict:
-    """Weight each measured clip equally and keep unmeasured clips in the denominator."""
+def rate_summary(rows: list[dict], unit: str = "clips") -> dict:
+    """Weight measurements equally and report missing observations separately."""
     errors = [r["bpm_absolute_error"] for r in rows if r["bpm_absolute_error"] is not None]
-    print(f"  Rates available for {len(errors)}/{len(rows)} clips")
+    within_two = sum(error <= 2 + 1e-9 for error in errors)
+    print(f"  Rates available for {len(errors)}/{len(rows)} {unit}")
     if errors:
         print(f"  Mean absolute error {mean(errors):.2f} blinks/min")
+        print(f"  {within_two}/{len(errors)} measured rates within 2 blinks/min")
     return {
         "rates_available": len(errors),
         "bpm_mean_absolute_error": mean(errors) if errors else None,
-        "rates_within_two": sum(error <= 2 + 1e-9 for error in errors),
+        "rates_within_two": within_two,
     }
+
+
+def minute_summary(results: list[dict]) -> dict:
+    rows = [row for result in results for row in result["minutes"]]
+    return {"eligible": len(rows), **rate_summary(rows, "complete minutes")}
 
 
 def run_dataset(
@@ -309,6 +371,7 @@ def run_dataset(
             "detailed": detailed,
             "subjects": len(all_metrics),
             **rate_summary(all_metrics),
+            "minute_summary": minute_summary(all_metrics),
             "per_subject": all_metrics,
         }
 
@@ -413,7 +476,9 @@ def main():
         print(f"{'=' * 70}")
         print(f"  TP={grand_tp} FP={grand_fp} FN={grand_fn}")
         print(f"  Precision={p:.3f} Recall={r:.3f} F1={f1:.3f}")
-        rate_summary([row for dataset in results.values() for row in dataset["per_subject"]])
+        subjects = [row for dataset in results.values() for row in dataset["per_subject"]]
+        rate_summary(subjects)
+        minute_summary(subjects)
         print(f"{'=' * 70}")
 
     # Save results

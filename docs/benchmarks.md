@@ -24,7 +24,8 @@ videos. A video with no track contributes all its labels as misses.
 The April detector below reports a window center in place of an onset.
 
 The automatic scores exclude manual corrections, review hints and Astra.
-The previous version is `d823f51`. Standard is the default. Its detection
+Original is the checkout at `a8536db`. Previous is the first reviewer at
+`d823f51`. Standard is the default. Its detection
 rules were fixed at `5052c98`, followed by Detailed at `e20e7b9`, before
 inspecting the withheld results. The new modes share a face tracker.
 Detailed refines each tracked face with MediaPipe.
@@ -74,6 +75,15 @@ shows partial final minutes.
 
 All three versions were within 2 blinks/min on all nine recordings.
 For individual minutes, the corresponding figures were 31, 35 and 36 of 38.
+The original checkout reported rates within 2 on three of nine recordings
+and averaged 3.71 blinks/min of error using its own time calculation.
+
+The original checkout had no per-minute display. Counting onsets in the
+same 38 full minutes gives a fair comparison of **raw counts**. Original
+averaged 3.84 blinks of error per minute, Previous 1.58, Standard 0.89
+and Detailed 0.50. Detailed was within two counts on 37 minutes. The app
+adjusts for missing measurements, which changes that result to 36.
+
 For a comparison with older versions, using the **full file duration for
 every detector** gives MAE of 4.07 for April, 3.66 for the original checkout,
 1.44 for the previous version, 0.67 for Standard and 0.52 for Detailed.
@@ -144,6 +154,62 @@ On the earlier 20 clips (223 valid intervals, four excluded), MAE was 14.40
 on 31/41 tracks for the previous version, 13.74 on 27/41 for Standard
 and 6.42 on 30/41 for Detailed. These clips are reported separately.
 
+### A second check on 77 additional clips
+
+[MPEblink 2.0](https://huggingface.co/datasets/Tao-HUST/MPEblink2.0/tree/ed6ea7c2a1b77e4bb0c3ce470f95927465dc58cf)
+contains the same first 135 test videos, plus 77 other clips. We used the
+same automatic detections for the overlapping files. The annotations
+changed in 59, including differences in face boxes, annotated people and
+blink intervals. On the same 115 withheld videos, Detailed matched 417
+of 1,400 revised labels. On 139 tracks measurable by all three versions
+with these labels, MAE was 14.40 for Previous, 13.71 for Standard and
+9.20 for Detailed. These are repeat measurements.
+
+The 77 **additional** clips cover 142,511 frames, 419 annotated tracks
+and 5,922 valid intervals. We excluded one invalid interval. We kept
+the detectors fixed and scored all files, including those without a
+measurable face. Each row uses a half-second tolerance for events.
+
+| Version | Matched | Extra | Missed | F1 | Rates available | MAE on those rates | Within 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Previous | 1,089 | 670 | 4,833 | 0.284 | 252/419 | 14.44 | 57/252 |
+| Standard | 1,359 | 824 | 4,563 | 0.335 | 217/419 | 13.91 | 53/217 |
+| Detailed | 2,433 | 584 | 3,489 | 0.544 | 231/419 | 9.70 | 63/231 |
+
+On **209 tracks** from 70 clips measured by all three versions, the
+respective errors were 14.76, 13.99 and 9.42 blinks/min. Detailed
+improved 101 rates relative to Previous, worsened 50 and tied on 58.
+Only 54 of 209 were within 2. We resampled all 77 clip IDs with
+replacement 10,000 times, keeping each file's tracks and versions
+together. The central 95% of reductions in mean error ranged from
+3.13 to 7.90 blinks/min. This measures sensitivity to the choice of clips.
+People, settings and films can repeat across files.
+
+**Whole minutes in edited footage.** Thirty clips had at least one
+complete minute. We kept the same track assignment from the full file
+for each minute. Each face needed at least one second of visible boxes
+in that minute to define a reference rate. We split time at exact
+minute boundaries, even when a frame straddled the boundary. Detailed
+measured 160 of 202 eligible readings. Missing rates remain in this total.
+
+| Comparison | Readings | Previous MAE | Standard MAE | Detailed MAE | Detailed within 2 |
+|---|---:|---:|---:|---:|---:|
+| Measured by all three | 148 | 15.53 | 14.13 | 7.48 | 33/148 |
+| At least 45 seconds visible and measured by all three | 44 | 15.26 | 11.33 | 6.17 | 12/44 |
+
+Rates use unrounded values. Among the 19 measurable Detailed tracks with
+no warning, just three were within 2. Even sustained tracking can follow
+the wrong face after a cut. Of Detailed's 3,489 missed events, 1,631 had no tracked
+sample during the closure. Its recall fell to 190 of 871 labelled blinks
+on the 47 clips with four or more annotated faces in at least one frame.
+
+**Label quality.** The primary score keeps each valid row, including
+overlapping intervals, in annotation order. Two files had multiple
+intervals for the same face with the same center. As separate checks,
+keeping one row per center gave Detailed MAE 9.41 on the common tracks,
+joining overlapping intervals gave 9.40 and dropping intervals longer
+than one second gave 9.38. No detection changed.
+
 ### Reproduce the edited-video check
 
 Use the authors' test files under their terms for non-commercial research.
@@ -156,6 +222,18 @@ python run_mpeblink_validation.py --test-dir "$test_dir" \
   --split unseen --output /tmp/blink-standard.json
 python run_mpeblink_validation.py --test-dir "$test_dir" \
   --split unseen --detailed --output /tmp/blink-detailed.json
+```
+
+For the [second edition](https://github.com/wenzhengzeng/MPEblink),
+use its `test` directory. Each numbered subdirectory contains
+`video.mp4` and `annotation_WFLW.json`. Use `v2-overlap` for IDs 1–135
+and `v2-added` for IDs 136–212. Both editions use the interval endpoints.
+The analyzer never receives the authors' landmarks.
+
+```bash
+test_dir=/absolute/path/to/MPEblink2.0/test
+python run_mpeblink_validation.py --test-dir "$test_dir" \
+  --split v2-added --detailed --output /tmp/blink-additions.json
 ```
 
 - The script recreates the earlier sample with
@@ -172,6 +250,16 @@ python run_mpeblink_validation.py --test-dir "$test_dir" \
   boxes and compare with the app rate on that track. Missing measurements
   stay in the availability denominator. Pair runs by clip and annotation
   track for the like-for-like comparison.
+- Each clip's `minutes` list contains one entry per eligible face and
+  complete minute. Pair these by clip, annotation track and `start_s`.
+  The top-level `minute_summary` covers every eligible reading, even
+  when the detector could not produce a rate.
+
+Credit for both editions goes to Wenzheng Zeng and colleagues. The
+[first release](https://doi.org/10.5281/zenodo.7754768) and derived
+comparisons here use [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/).
+The second edition's dataset card lists Apache 2.0. Keep the original
+research data out of the repository.
 
 ## A low-resolution check
 
@@ -199,8 +287,11 @@ and Diogo Ramalho, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 ## YouTube checks
 
-All three versions processed identical downloads of 23 public videos or
-excerpts. Only five previously unmeasured single-speaker clips had a
+We ran four versions on identical downloads of 23 public videos or
+excerpts. Previous, Standard and Detailed processed all 57,388 frames.
+Original processed 56,747. It stopped after 122 of 763 frames on a
+6 fps staring challenge. That zero cannot describe the entire clip.
+Only five previously unmeasured single-speaker clips had a
 frame-by-frame assessment suitable for a new whole-speaker rate check.
 A sixth was a montage with no stable view. One AI assistant examined
 chronological eye crops from 7,854 frames and recorded the marks before
@@ -209,6 +300,7 @@ single reviewer. It has no independent human consensus.
 
 | Version | Clear matches / 131 | Partial matches / 30 | Unmatched | MAE, clear only | MAE, including partial |
 |---|---:|---:|---:|---:|---:|
+| Original checkout | 76 | 20 | 18 | 10.37 | 9.54 |
 | Previous | 102 | 25 | 10 | 6.14 | 5.21 |
 | Standard | 107 | 26 | 14 | 8.53 | 4.65 |
 | Detailed | 119 | 25 | 8 | 6.76 | 2.53 |
@@ -270,7 +362,11 @@ and add `--detailed` to the validation command. Change the output filenames
 to keep both runs. Check that both datasets are found and that the subject
 counts are 1 and 8.
 The report includes per-clip counts, FPS, frames processed and the detector
-name when available. The separate `--use-cnn` benchmark requires PyTorch
+name when available. Each subject's `minutes` list includes complete
+minutes only. Each dataset has a `minute_summary`. The grand total in
+the terminal combines the individual minutes from both datasets.
+Older checkouts without eye samples cannot reconstruct usable seconds
+per minute. The separate `--use-cnn` benchmark requires PyTorch
 and a local `blinkcounter/models/eye_state_classifier.pth`. The evaluator
 stops if that classifier is unavailable.
 

@@ -145,6 +145,58 @@ def test_validation_measures_rate_error_separately_from_event_matches(monkeypatc
     assert rate_summary([missing])["bpm_mean_absolute_error"] is None
 
 
+def test_dataset_reports_complete_minutes_without_restarting_or_filling_gaps(monkeypatch, capsys):
+    from blinkcounter.core.video_analyzer import VideoAnalyzer
+    from run_multi_dataset_validation import run_dataset
+
+    person = face("A", 0, 1800)
+    person.samples = [EyeSample(i, 0.3, True, (20, 30, 80, 50)) for i in range(900, 3600)]
+    person.analyzable_duration = 90
+    videos = iter(
+        [
+            AnalysisResult("present", 121, 30, 3630, [person]),
+            AnalysisResult("absent", 60, 30, 1800, []),
+        ]
+    )
+    monkeypatch.setattr(VideoAnalyzer, "analyze", lambda *args: next(videos))
+
+    subjects = [("one", "present", [1799, 1800, 3600]), ("two", "absent", [15])]
+    result = run_dataset("test", subjects, 0.5)
+
+    first, second = result["per_subject"][0]["minutes"]
+    assert (first["analyzable_seconds"], second["analyzable_seconds"]) == (30, 60)
+    assert (first["bpm_reference"], second["bpm_reference"]) == (1, 1)
+    assert (first["bpm_detected"], second["bpm_detected"]) == (0, 1)
+    assert result["per_subject"][1]["minutes"][0]["bpm_detected"] is None
+    assert result["minute_summary"] == {
+        "eligible": 3,
+        "rates_available": 2,
+        "bpm_mean_absolute_error": 0.5,
+        "rates_within_two": 2,
+    }
+    output = capsys.readouterr().out
+    assert "Rates available for 2/3 complete minutes" in output
+    assert "2/2 measured rates within 2 blinks/min" in output
+
+
+def test_first_reviewer_trace_reproduces_current_minute_rows():
+    from types import SimpleNamespace
+
+    from blinkcounter.core.review import ReviewTrack
+    from run_multi_dataset_validation import score_minutes
+
+    person = face("A", 0, 1800)
+    person.samples = [EyeSample(i, 0.3, i % 3 != 0, (20, 30, 80, 50)) for i in range(1700, 2000)]
+    video = AnalysisResult("clip", 3600 / 29.97, 29.97, 3600, [person])
+    previous = SimpleNamespace(person=person)
+
+    from_trace = score_minutes(video, previous, [1798, 1799])
+    from_viewer = score_minutes(video, ReviewTrack(video, person), [1798, 1799])
+
+    assert len(from_trace) == 2
+    assert from_trace == from_viewer
+
+
 def test_validation_runs_against_previous_detector_signature(monkeypatch):
     from types import SimpleNamespace
 

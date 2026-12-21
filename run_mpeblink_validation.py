@@ -15,17 +15,20 @@ from pathlib import Path
 
 from blinkcounter.core.models import AnalysisResult, EyeSample, Person
 from blinkcounter.core.review import ReviewTrack
-from run_multi_dataset_validation import rate_summary
+from run_multi_dataset_validation import minute_summary, rate_summary, score_minutes
 
 TEST_IDS = tuple(range(1, 136))
+ADDED_IDS = tuple(range(136, 213))
 PREVIOUS_IDS = frozenset(random.Random(20261221).sample(TEST_IDS, 20))
 WINDOWS_MS = (500, 200)
 Boxes = dict[str, list[list[float] | None]]
 
 
 def test_ids_for(split: str) -> list[int]:
-    """Recreate the first sample and its complement in numerical order."""
-    if split == "all":
+    """Keep the original splits fixed and separate repeat videos from new ones."""
+    if split == "v2-added":
+        return list(ADDED_IDS)
+    if split in ("all", "v2-overlap"):
         return list(TEST_IDS)
     if split not in ("previous", "unseen"):
         raise ValueError(f"Unknown split {split!r}")
@@ -129,12 +132,18 @@ def score_video(video: AnalysisResult, annotation: dict) -> dict:
                     chosen[name] = person
 
     rates = []
+    minutes = []
     for name, frames in boxes.items():
         person = chosen.get(name)
-        visible = sum(1 for b in frames if b and b[2] > 0 and b[3] > 0) / video.fps
-        count = sum(ref[1] == name for ref in references)
-        rate = ReviewTrack(video, person).rate if person else None
+        visible_frames = [i for i, b in enumerate(frames) if b and b[2] > 0 and b[3] > 0]
+        visible = len(visible_frames) / video.fps
+        centers = [ref[0] for ref in references if ref[1] == name]
+        count = len(centers)
+        review = ReviewTrack(video, person) if person else None
+        rate = review.rate if review else None
         expected = 60 * count / visible if visible else None
+        for row in score_minutes(video, review, centers, visible_frames):
+            minutes.append({"track": name, "assigned": person.label if person else None, **row})
         rates.append(
             {
                 "track": name,
@@ -155,6 +164,7 @@ def score_video(video: AnalysisResult, annotation: dict) -> dict:
         "fps": video.fps,
         "invalid_intervals": invalid,
         "rates": rates,
+        "minutes": minutes,
         "events": {
             ms: _event_scores(calls, references, observed, usable, video.fps, ms)
             for ms in WINDOWS_MS
@@ -167,8 +177,9 @@ def evaluate(test_dir: Path, split: str, detailed: bool) -> dict:
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
     ids = test_ids_for(split)
+    labels = "annotation_WFLW.json" if split.startswith("v2-") else "annotation.json"
     for number in ids:
-        for name in ("video.mp4", "annotation.json"):
+        for name in ("video.mp4", labels):
             path = test_dir / str(number) / name
             if not path.is_file():
                 raise FileNotFoundError(f"Missing MPEblink test file {path}")
@@ -180,7 +191,7 @@ def evaluate(test_dir: Path, split: str, detailed: bool) -> dict:
         # Older checkouts have no Detailed option.
         analyzer = VideoAnalyzer(detailed=True) if detailed else VideoAnalyzer()
         result = analyzer.analyze(str(folder / "video.mp4"))
-        with (folder / "annotation.json").open(encoding="utf-8") as handle:
+        with (folder / labels).open(encoding="utf-8") as handle:
             clips[number] = score_video(result, json.load(handle))
     rates = [r for clip in clips.values() for r in clip["rates"]]
     events = {}
@@ -196,15 +207,24 @@ def evaluate(test_dir: Path, split: str, detailed: bool) -> dict:
         "invalid_intervals": sum(row["invalid_intervals"] for row in clips.values()),
         "events": events,
         "tracks": len(rates),
-        **rate_summary(rates),
+        **rate_summary(rates, "tracks"),
+        "minute_summary": minute_summary(list(clips.values())),
         "clips": clips,
     }
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--test-dir", type=Path, required=True, help="Path to MPEblink/test")
-    parser.add_argument("--split", choices=["previous", "unseen", "all"], default="unseen")
+    parser.add_argument("--test-dir", type=Path, required=True, help="Path to the test directory")
+    parser.add_argument(
+        "--split",
+        choices=["previous", "unseen", "all", "v2-overlap", "v2-added"],
+        default="unseen",
+        help=(
+            "For MPEblink 1.0, choose previous (20), unseen (115, default) or all (135). "
+            "For MPEblink 2.0, use v2-overlap for the same 135 or v2-added for 77 new clips."
+        ),
+    )
     parser.add_argument("--detailed", action="store_true", help="Use local MediaPipe measurements")
     parser.add_argument("--output", type=Path, required=True, help="New JSON file")
     args = parser.parse_args()
