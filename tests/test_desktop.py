@@ -58,7 +58,9 @@ def test_reader_decodes_initial_frames_in_order_after_jumping_back(monkeypatch, 
             closed.append(self)
 
     monkeypatch.setattr(cv2, "VideoCapture", Decoder)
-    reader = FrameReader(AnalysisResult(str(video), 10, 30, 300))
+    previous = AnalysisResult(str(video), 10, 30, 300)
+    del previous.frame_checksums
+    reader = FrameReader(previous)
 
     frames = [int(reader.read(i)[0, 0, 0]) for i in (55, 230, 0, 2, 55)]
     reader.close()

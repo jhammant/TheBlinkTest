@@ -26,12 +26,13 @@ class FrameReader:
     _LINEAR_PREFIX = 96
 
     def __init__(self, video: AnalysisResult, demo: bool = False) -> None:
-        frames = len(video.frame_checksums) or round(video.duration_seconds * video.fps)
+        # A completed analysis may predate the in-memory decoder checks.
+        self._checksums = getattr(video, "frame_checksums", ())
+        frames = len(self._checksums) or round(video.duration_seconds * video.fps)
         self.last = max(0, frames - 1)
         self.source = video.local_path or video.video_source
         self.demo = demo
-        self._checksums = video.frame_checksums
-        self._irregular = video.irregular_timing
+        self._irregular = getattr(video, "irregular_timing", False)
         self._capture = None
         self._next = 0
         self._cache: OrderedDict[int, np.ndarray] = OrderedDict()
