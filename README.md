@@ -214,14 +214,31 @@ These checks cannot establish that every blink was found. A blank rate means
 there was less than one usable second or sampling was too slow for the timing
 rules. A measured zero means no blinks were counted in the usable time.
 
-On nine development videos the standard detector matched **434 of 469**
-reference events with **30 extra detections** at ±0.5 s. The mean absolute
-rate error was **0.53 blinks per minute**, down from 1.29 at `d823f51`.
-On 20 short, edited clips the error rose to **13.74** across 27 of 41
-annotated face tracks with a comparable rate. Check coverage and review
-short tracks before using their rates. These results exclude manual edits
-and Astra advice.
-See [benchmark details and reproduction](docs/benchmarks.md).
+## How accurate is the rate?
+
+For a clear, continuous recording, try **Detailed** at the original frame
+rate. Check the face track and aim for at least a minute of usable video.
+Decide whether to count partial closures before comparing videos.
+
+| Check | Previous version | Standard | Detailed |
+|---|---:|---:|---:|
+| Mean absolute error on 9 development videos, blinks/min | 1.29 | 0.53 | 0.47 |
+| Complete minutes within 2 blinks/min on those videos | 31/38 | 35/38 | 36/38 |
+| Matched events out of 469, within half a second | 394 | 434 | 453 |
+| Extra detections on those videos | 42 | 30 | 8 |
+| Mean absolute error on 139 matched tracks in previously unseen edits, blinks/min | 13.98 | 13.29 | 9.05 |
+
+All modes saw the same files. The previous version is `d823f51`. The first
+four rows use videos seen during development. On 115 new edited clips,
+Detailed gave a rate for only 145 of 232 annotated tracks. All three versions
+could measure 139 of them. A cut, head turn or small face can hide most of
+a blink. Avoid relying on an automatic rate for these clips.
+
+On the nine 30 fps videos, processing every other frame raised Detailed's
+mean error from 0.47 to 1.33 blinks/min. Every third frame raised it to
+5.13. Use every frame for the final count. All figures exclude manual
+edits and Astra advice. See the [benchmarks and reproduction steps](docs/benchmarks.md)
+for the sampling tests, YouTube checks, source timing and failure cases.
 
 ## Changes from 0.2.x
 
