@@ -134,8 +134,7 @@ def test_watchable_links(url):
 
 
 def test_downloader_cache_never_uses_a_browser_by_default(monkeypatch, tmp_path):
-    url = "https://youtu.be/abc123"
-    source = tmp_path / "remote-file.mp4"
+    url = "https://www.youtube.com/watch?v=AbCdEfGhI9_"
     monkeypatch.setattr(youtube, "_CACHE_DIR", tmp_path / "cache")
     monkeypatch.delenv("BLINKCOUNTER_COOKIES_BROWSER", raising=False)
     calls = []
@@ -153,18 +152,59 @@ def test_downloader_cache_never_uses_a_browser_by_default(monkeypatch, tmp_path)
 
         def extract_info(self, value, *, download):
             assert value == url and download
+            source = Path(self.options["outtmpl"] % {"ext": "mp4"})
             source.write_bytes(b"video")
             self.options["progress_hooks"][0]({"status": "finished"})
+            self.options["post_hooks"][0](str(source))
             return {}
-
-        def prepare_filename(self, info):
-            return str(source)
 
     monkeypatch.setattr(youtube.yt_dlp, "YoutubeDL", FakeDownload)
 
     first = youtube.download_video(url)
-    second = youtube.download_video(url)
+    second = youtube.download_video("https://youtu.be/AbCdEfGhI9_?t=18")
+    copy = Path(youtube.download_video("https://youtube.com/shorts/AbCdEfGhI9_", tmp_path))
 
     assert len(calls) == 1
     assert calls[0]["noplaylist"] and "cookiesfrombrowser" not in calls[0]
-    assert Path(first).read_bytes() == Path(second).read_bytes()
+    assert "remote_components" not in calls[0]
+    assert first == second
+    assert list((tmp_path / "cache").iterdir()) == [Path(first)]
+    assert copy.parent == tmp_path and copy.read_bytes() == b"video"
+    copy.write_bytes(b"edited")
+    assert Path(first).read_bytes() == b"video"
+
+
+@pytest.mark.parametrize("output", ["empty", "none", "outside", "multiple", "interrupted"])
+def test_download_keeps_incomplete_files_out_of_cache(monkeypatch, tmp_path, output):
+    cache = tmp_path / "cache"
+    existing = tmp_path / "existing.mp4"
+    existing.write_bytes(b"keep")
+    monkeypatch.setattr(youtube, "_CACHE_DIR", cache)
+
+    class IncompleteDownload:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def extract_info(self, value, *, download):
+            path = Path(self.options["outtmpl"] % {"ext": "mp4"})
+            path.write_bytes(b"" if output == "empty" else b"partial")
+            if output == "interrupted":
+                raise youtube.yt_dlp.utils.DownloadError("Interrupted")
+            if output != "none":
+                self.options["post_hooks"][0](str(existing if output == "outside" else path))
+            if output == "multiple":
+                self.options["post_hooks"][0](str(path))
+
+    monkeypatch.setattr(youtube.yt_dlp, "YoutubeDL", IncompleteDownload)
+
+    with pytest.raises(youtube.yt_dlp.utils.DownloadError):
+        youtube.download_video("https://youtu.be/AbCdEfGhI9_")
+
+    assert not list(cache.iterdir())
+    assert existing.read_bytes() == b"keep"

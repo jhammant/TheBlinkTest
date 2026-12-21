@@ -99,9 +99,16 @@ blink-analyze "David Attenborough"
 ```
 
 `analyze` searches YouTube. `video` accepts a file or a direct video URL.
-YouTube downloads use yt-dlp and cache video under
-`~/.cache/blinkcounter/videos/`. Some formats need FFmpeg. Browser cookies are
-off by default. Set `BLINKCOUNTER_COOKIES_BROWSER` explicitly to opt in.
+For YouTube, use Python 3.11 or newer, [Deno](https://deno.com/) and
+[FFmpeg](https://ffmpeg.org/). The install pins matching versions of
+[yt-dlp and its JavaScript support](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
+Python 3.10 uses an older compatible pair. Run `python -m pip install -e '.[gui]'`
+again after updating an existing checkout.
+
+Time links, Shorts and sharing links with the same video ID reuse the full
+download under `~/.cache/blinkcounter/videos/`. The cache keeps one file
+per video, even when titles collide. Browser cookies are off by default.
+Set `BLINKCOUNTER_COOKIES_BROWSER` explicitly to opt in.
 CSV exports include the source path or link, so inspect the file before sharing.
 
 ## How detection works

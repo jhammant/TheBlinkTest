@@ -42,7 +42,6 @@ def search_youtube(query: str, max_results: int = 5) -> list[dict]:
         "simulate": True,
         "cachedir": False,
         "extract_flat": "in_playlist",
-        "remote_components": ["ejs:github"],
     }
     cookies = get_cookies_from_browser()
     if cookies:
@@ -323,7 +322,7 @@ def main(argv: list[str] | None = None) -> None:
         try:
             from blinkcounter.services.youtube import download_video as dl_video, _get_cache_path
             cached = _get_cache_path(v["url"]).exists()
-            original = dl_video(v["url"], output_dir=output_dir)
+            original = dl_video(v["url"], output_dir=args.output_dir)
             local_path = trim_video(original, args.max_duration)
             print("cached" if cached else "done")
         except Exception as e:

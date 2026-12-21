@@ -5,8 +5,12 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
+import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import parse_qs, urlsplit
 
 import yt_dlp
 
@@ -30,8 +34,15 @@ def get_cookies_from_browser() -> Optional[tuple]:
 
 
 def _get_cache_path(url: str) -> Path:
-    """Get cache file path for a URL."""
-    url_hash = hashlib.md5(url.encode()).hexdigest()[:12]
+    """Use one full-video cache key across time links, sharing links and Shorts."""
+    parsed = urlsplit(url)
+    if parsed.path.rstrip("/") == "/watch":
+        video_id = parse_qs(parsed.query).get("v", [""])[0]
+    else:
+        video_id = parsed.path.rstrip("/").rsplit("/", 1)[-1]
+    if re.fullmatch(r"[a-zA-Z0-9_-]{11}", video_id):
+        url = f"https://www.youtube.com/watch?v={video_id}"
+    url_hash = hashlib.md5(url.encode(), usedforsecurity=False).hexdigest()[:12]
     return _CACHE_DIR / f"{url_hash}.mp4"
 
 
@@ -47,7 +58,7 @@ def download_video(
 
     Args:
         url: YouTube video URL.
-        output_dir: Directory to save the video. Uses a temp directory if None.
+        output_dir: Optional directory for a separate working copy.
         progress_callback: Optional callback receiving (progress 0.0-1.0, status).
 
     Returns:
@@ -58,19 +69,36 @@ def download_video(
     """
     if not VideoSource(url).is_youtube:
         raise ValueError("Enter a YouTube video link.")
-    # Check cache first
     cache_path = _get_cache_path(url)
-    if cache_path.exists() and cache_path.stat().st_size > 0:
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
         logger.info("Cache hit: %s", cache_path)
         if progress_callback:
             progress_callback(1.0, "Cached")
+    else:
+        _download_to_cache(url, cache_path, progress_callback)
+
+    if output_dir is None or Path(output_dir).resolve() == _CACHE_DIR.resolve():
         return str(cache_path)
+    # Explicit working copies can be trimmed or removed without touching the cache.
+    folder = Path(output_dir)
+    folder.mkdir(parents=True, exist_ok=True)
+    copy = tempfile.NamedTemporaryFile(
+        prefix=f"{cache_path.stem}-", suffix=".mp4", dir=folder, delete=False
+    )
+    try:
+        with copy, cache_path.open("rb") as source:
+            shutil.copyfileobj(source, copy)
+    except OSError:
+        Path(copy.name).unlink(missing_ok=True)
+        raise
+    return copy.name
 
-    if output_dir is None:
-        output_dir = str(_CACHE_DIR)
 
-    os.makedirs(output_dir, exist_ok=True)
-    os.makedirs(_CACHE_DIR, exist_ok=True)
+def _download_to_cache(
+    url: str, cache_path: Path, progress_callback: Optional[Callable[[float, str], None]]
+) -> None:
+    """Publish one complete download, even if two videos have identical titles."""
+    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
 
     def _progress_hook(d: dict) -> None:
         if progress_callback is None:
@@ -88,18 +116,18 @@ def download_video(
         elif status == "finished":
             progress_callback(1.0, "Download complete, processing...")
 
+    completed: list[str] = []
     ydl_opts = {
         "format": (
             "bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720][ext=mp4]/best"
         ),
-        "outtmpl": os.path.join(output_dir, "%(title)s.%(ext)s"),
+        "post_hooks": [completed.append],
         "progress_hooks": [_progress_hook],
         "quiet": True,
+        "noprogress": True,
         "noplaylist": True,
         "socket_timeout": 15,
         "no_warnings": True,
-        # YouTube's JS challenge — fetch the solver script from yt-dlp's GitHub.
-        "remote_components": ["ejs:github"],
     }
 
     cookies = get_cookies_from_browser()
@@ -109,23 +137,17 @@ def download_video(
     if progress_callback:
         progress_callback(0.0, "Starting download...")
 
-    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        filepath = ydl.prepare_filename(info)
-
-    # Copy to cache for future reuse
-    if filepath != str(cache_path) and os.path.exists(filepath):
-        import shutil
-
-        try:
-            shutil.copy2(filepath, cache_path)
-            logger.info("Cached video: %s", cache_path)
-        except OSError:
-            pass
-
-    logger.info("Downloaded video to %s", filepath)
+    with tempfile.TemporaryDirectory(dir=_CACHE_DIR) as stage:
+        ydl_opts["outtmpl"] = str(Path(stage) / "video.%(ext)s")
+        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+            ydl.extract_info(url, download=True)
+        if len(completed) != 1:
+            raise yt_dlp.utils.DownloadError("Expected a single completed video download.")
+        # The post hook runs after merging streams and knows the actual filename.
+        media = Path(completed[0]).resolve()
+        if media.parent != Path(stage).resolve() or not media.is_file() or not media.stat().st_size:
+            raise yt_dlp.utils.DownloadError("The download produced no usable media file.")
+        media.replace(cache_path)
 
     if progress_callback:
         progress_callback(1.0, "Download complete")
-
-    return filepath
