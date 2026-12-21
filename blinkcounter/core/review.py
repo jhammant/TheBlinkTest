@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from blinkcounter.services.astra import Advice
 
 
+def blink_count_text(count: int) -> str:
+    return "1 blink" if count == 1 else f"{count} blinks"
+
+
 class Decision(Enum):
     PENDING = "Detected"
     KEEP = "Kept"

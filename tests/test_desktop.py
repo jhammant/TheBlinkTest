@@ -398,6 +398,46 @@ def test_undersampled_source_does_not_lower_a_matched_total(window):
     dialog.close()
 
 
+@pytest.mark.parametrize("valid_blinks", [0, 1])
+def test_comparison_includes_measured_zero_but_skips_unavailable_rate(window, valid_blinks):
+    brief, measured = demo_result(), demo_result()
+    brief.video_source, measured.video_source = "brief", "measured"
+    brief.persons[0].analyzable_duration = 0.8
+    brief.persons[0].blink_events = brief.persons[0].blink_events[:1]
+    measured.persons[0].blink_events = measured.persons[0].blink_events[:valid_blinks]
+    match = MatchedPerson("A", per_video_ids={"brief": "demo", "measured": "demo"})
+    window.show_result(BatchResult([brief, measured], [match]), demo=True)
+
+    dialog = Comparison(window.results.session, window.results)
+
+    for row in (0, 1):
+        dialog.table.selectRow(row)
+        assert "1 of 2 clips" in dialog.total.text()
+        expected = "1 blink" if valid_blinks else "0 blinks"
+        assert f"{expected} in 24.0 usable seconds" in dialog.total.text()
+        assert f"{valid_blinks * 2.5:.1f} per minute" in dialog.total.text()
+        assert "excludes" in dialog.rate_note.text()
+    dialog.close()
+
+
+def test_comparison_cannot_create_a_rate_from_two_unmeasurable_tracks(window):
+    clips = [demo_result(), demo_result()]
+    for index, clip in enumerate(clips):
+        clip.video_source = str(index)
+        clip.persons[0].analyzable_duration = 0.6
+        clip.persons[0].blink_events.clear()
+    match = MatchedPerson("A", per_video_ids={"0": "demo", "1": "demo"})
+    window.show_result(BatchResult(clips, [match]), demo=True)
+
+    dialog = Comparison(window.results.session, window.results)
+
+    assert "Rate unavailable" in dialog.total.text()
+    assert "0 of 2 clips" in dialog.total.text()
+    assert "per minute" not in dialog.total.text()
+    assert "0 blinks" not in dialog.total.text()
+    dialog.close()
+
+
 def test_inspect_current_frame_without_a_hint_or_automatic_blink(window):
     window.demo()
     result = window.results

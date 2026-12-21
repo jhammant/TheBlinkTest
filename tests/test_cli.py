@@ -42,6 +42,7 @@ def test_video_outputs_use_measured_seconds_without_risk_inference(tmp_path, mon
     cli.main()
 
     text = capsys.readouterr().out
+    assert "1 blink   6.0 blinks/min" in text
     assert "6.0 blinks/min" in text and "10.0 s usable" in text
     assert "50% coverage" in text
     assert "One blink changes this rate by 6.0/min" in text

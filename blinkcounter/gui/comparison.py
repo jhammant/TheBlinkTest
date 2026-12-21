@@ -21,7 +21,7 @@ from PyQt6.QtWidgets import (
 )
 
 from blinkcounter.core.models import AnalysisResult, VideoSource
-from blinkcounter.core.review import ReviewSession, ReviewTrack
+from blinkcounter.core.review import ReviewSession, ReviewTrack, blink_count_text
 from blinkcounter.gui.theme import BLUE, INK, bgr_image, button, clock_text, label
 from blinkcounter.sample_videos import youtube_label
 
@@ -250,22 +250,24 @@ class Comparison(QDialog):
         selected = self.session.tracks[self.selected_index()]
         name = self.session.match_label(selected)
         group = self.session.matched_tracks(selected)
-        usable = [
-            track for track in group if track.can_sample_blink and track.person.measured_seconds
-        ]
-        count = sum(track.count for track in usable)
-        seconds = sum(track.person.measured_seconds for track in usable)
-        rate = f"{60 * count / seconds:.1f} per minute" if seconds >= 1 else "Rate unavailable"
+        # Only pool rows with a rate. A measured zero still contributes its time.
+        usable = [track for track in group if track.rate is not None]
         clips = "1 clip" if len(group) == 1 else f"{len(group)} clips"
-        self.total.setText(
-            f"{name} across {clips}    {count} blinks in {seconds:.1f} usable seconds    {rate}"
-        )
         notes = list(selected.rate_notes)
         if len(usable) < len(group):
-            notes.append(
-                "The combined rate excludes clips without usable measurements or sufficient sampling."
+            clips = f"{len(usable)} of {clips}"
+            notes.append("The combined rate excludes rows marked “No rate”.")
+        if usable:
+            count = sum(track.count for track in usable)
+            seconds = sum(track.person.measured_seconds for track in usable)
+            result = (
+                f"{blink_count_text(count)} in {seconds:.1f} usable seconds    "
+                f"{60 * count / seconds:.1f} per minute"
             )
-        elif any(t is not selected and t.rate_notes for t in group):
+        else:
+            result = "Rate unavailable"
+        self.total.setText(f"{name}    {clips} used    {result}")
+        if any(t is not selected and t.rate_notes for t in usable):
             notes.append("Another clip in this total needs review.")
         self.rate_note.setText(" ".join(notes))
         self.rate_note.setVisible(bool(notes))

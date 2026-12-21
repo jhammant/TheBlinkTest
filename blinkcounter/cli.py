@@ -107,7 +107,7 @@ def main() -> None:
         analyze_main(arguments)
         return
 
-    from blinkcounter.core.review import ReviewSession
+    from blinkcounter.core.review import ReviewSession, blink_count_text
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
     if args.detailed:
@@ -158,7 +158,7 @@ def main() -> None:
         for track in session.tracks:
             rate = f"{track.rate:.1f} blinks/min" if track.rate is not None else "rate unavailable"
             print(
-                f"{track.person.label}   {track.count} blinks   {rate}   "
+                f"{track.person.label}   {blink_count_text(track.count)}   {rate}   "
                 f"{track.person.measured_seconds:.1f} s usable   {track.coverage:.0%} coverage"
             )
             if track.rate_notes:

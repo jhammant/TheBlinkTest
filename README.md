@@ -86,9 +86,10 @@ platform, use the default install with `.[gui]`.
    The table includes gaps and the short final interval. Each blink goes in
    the minute when it started. For a manual addition the marked frame counts.
    Revising a blink also updates that minute.
-6. For batches, **Compare** shows per-clip rates and the combined count divided
-   by total usable time. Verify face matches in the video. A recurring face
-   may be a different person from the one you intended to measure.
+6. For batches, **Compare** adds the counts for matched tracks and divides by
+   their total usable time. Rows marked **No rate** contribute neither count
+   nor time. A measured zero contributes its usable time. Check how many clips
+   were included and verify each face match in the video.
 7. **Export CSV** saves individual events and decisions, per-person totals
    or rates by minute. Excluded events stay in the event file. Manual entries have no
    invented onset or duration. Edits live in memory until you leave the review.
