@@ -1,105 +1,245 @@
 # Reproducing the blink measurements
 
-The comparison uses one Talking Face clip and all eight EyeBlink8 clips from
-[Blinking Matters](https://www.blinkingmatters.com/research). The videos
-contain 469 annotated blinks. Each run processed all 76,356 frames on the
-same computer. These results exclude manual decisions and Astra advice.
+**For a continuous view of one face, measure every frame and check the
+partial closures.** On nine development videos, Detailed was within
+2 blinks/min on 36 of 38 complete minutes. On 115 previously unseen
+edited clips, just 33 of its 145 measurable face tracks were within 2.
+The app could not give a comparable rate for a further 87 tracks.
 
-## Results
+## What the scores mean
 
-The last checkout at `a8536db` used a different detector from the April
-model at `88074ca`. Replaying the latter with its original 13-frame temporal
-network reproduced the archived 0.944 Talking Face F1 and all eight saved
-EyeBlink8 rows. The baseline and update used the default detector in each
-version with the optional eye classifier switched off.
+The app divides the count by minutes of usable eye measurements. A blank
+rate is missing data. A measured zero means no detected blinks during
+usable time. Mean absolute error (MAE) averages the absolute difference
+between estimated and reference rates across comparable recordings or
+tracks. Each gets equal weight. A missed blink and an extra detection
+can cancel in the rate. Check both rate and event agreement.
 
-| Video set | Detector | Matched | Extra | Missed | Precision | Recall | F1 |
-|---|---|---:|---:|---:|---:|---:|---:|
-| Talking Face | April model | 59 | 5 | 2 | 92.2% | 96.7% | 0.944 |
-| Talking Face | Baseline | 37 | 2 | 24 | 94.9% | 60.7% | 0.740 |
-| Talking Face | Updated | 55 | 2 | 6 | 96.5% | 90.2% | 0.932 |
-| EyeBlink8 | April model | 392 | 182 | 16 | 68.3% | 96.1% | 0.798 |
-| EyeBlink8 | Baseline | 294 | 208 | 114 | 58.6% | 72.1% | 0.646 |
-| EyeBlink8 | Updated | 339 | 40 | 69 | 89.4% | 83.1% | 0.861 |
-| Combined | April model | 451 | 187 | 18 | 70.7% | 96.2% | 0.815 |
-| Combined | Baseline | 331 | 210 | 138 | 61.2% | 70.6% | 0.655 |
-| Combined | Updated | 394 | 42 | 75 | 90.4% | 84.0% | 0.871 |
+For the labelled tests, the scorer matches each automatic onset to the
+nearest unused reference center on the same track. A difference of exactly
+0.5 seconds counts in the main test. The tighter test uses 0.2 seconds.
+Each label matches at most once. F1 equals twice the matches divided by the
+total number of reported and reference events. We pool event counts across
+videos. A video with no track contributes all its labels as misses.
+The April detector below reports a window center in place of an onset.
 
-The default window is ±0.5 seconds. Compared with the April model, the
-update produced 145 fewer false alarms but missed 57 more annotated blinks.
-The same detections scored as follows within the tighter ±0.2-second window.
+The automatic scores exclude manual corrections, review hints and Astra.
+The previous version is `d823f51`. Standard is the default. Its detection
+rules were fixed at `5052c98`, followed by Detailed at `e20e7b9`, before
+inspecting the withheld results. The new modes share a face tracker.
+Detailed refines each tracked face with MediaPipe.
 
-| Detector | Matched | Extra | Missed | Precision | Recall | F1 |
-|---|---:|---:|---:|---:|---:|---:|
-| April model | 385 | 253 | 84 | 60.3% | 82.1% | 0.696 |
-| Baseline | 321 | 220 | 148 | 59.3% | 68.4% | 0.636 |
-| Updated | 381 | 55 | 88 | 87.4% | 81.2% | 0.842 |
+## Talking Face and EyeBlink8
 
-At 30 fps, an exact six-frame gap belongs inside the 0.2-second window.
-The scorer allows for roundoff when subtracting timestamps. Earlier scores
-on this set were 0.596, 0.630 and 0.831 because some exact boundary cases
-were rejected. A zero tolerance still requires identical timestamps.
-The change does not affect the ±0.5-second results on this set.
+The [Blinking Matters downloads](https://www.blinkingmatters.com/research)
+contain 469 blink labels in nine recordings of five people. We decoded
+76,356 frames, chose the longest-visible track and used the middle annotated
+frame for each positive blink ID in the corresponding `.tag` file. For even
+lengths this is the later middle frame. The videos helped tune and test the
+detectors. These are development results.
 
-## Reading the numbers
+| Version | Matches | Extra | Missed | Precision | Recall | F1 at ±0.5 s | F1 at ±0.2 s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| April temporal model (`88074ca`) | 451 | 187 | 18 | 70.7% | 96.2% | 0.815 | 0.696 |
+| Original checkout (`a8536db`) | 331 | 210 | 138 | 61.2% | 70.6% | 0.655 | 0.636 |
+| Previous version | 394 | 42 | 75 | 90.4% | 84.0% | 0.871 | 0.842 |
+| Standard | 434 | 30 | 35 | 93.5% | 92.5% | 0.930 | 0.902 |
+| Detailed | 453 | 8 | 16 | 98.3% | 96.6% | 0.974 | 0.935 |
 
-- For each positive blink ID in a `.tag` file, take the middle annotated
-  frame. Convert frame indices to seconds using the encoded FPS of that
-  file. The AVI files tested here report 30 fps.
-- Pick the longest-visible person in each clip. The April model reports its
-  window center. The other versions report detection onsets. For each
-  timestamp take the nearest unused reference center within tolerance. Each
-  reference can match once. A clip without a track contributes all its
-  references as misses.
-- Sum counts across clips before computing precision, recall and F1. F1 is
-  twice the number of matches divided by the total number of detected and
-  annotated events. It measures agreement between events.
-- These are development results. Talking Face and EyeBlink8 clip 2 helped
-  tune the detector, and the suite was used for regression checks. The
-  weakest updated clip was EyeBlink8 11, with 30 matches, 17 extra events
-  and 13 misses (F1 0.667). The sample is small. It cannot establish
-  performance on unseen people, arbitrary camera angles or edited footage.
+Counts and percentages use ±0.5 seconds. Detailed found 58 of 61
+Talking Face blinks with no extra detections, and 395 of 408 EyeBlink8
+blinks with eight extras. Standard's weakest recording was EyeBlink8 11
+(F1 0.818). Detailed's weakest was EyeBlink8 1 (F1 0.949).
 
-## Blink rates
+At 30 fps an exact six-frame gap belongs inside the tighter window.
+Earlier scores of 0.596 for April, 0.630 for the original checkout and
+0.831 for the previous version rejected some boundary cases due to timestamp
+rounding. This correction leaves the half-second scores unchanged.
 
-The app divides the blink count by minutes of usable eye measurements.
-For the nine development videos, the reference rate uses the full duration
-at the encoded frame rate. Each video contributes equally to the mean
-absolute error. Missed blinks and false detections can cancel in a rate.
+### Error in blinks per minute
 
-| Sample | Mean absolute error (blinks/min) | Within 2 blinks/min |
-|---|---:|---:|
-| Whole development videos | 1.29 | 9 of 9 |
-| Complete, non-overlapping minutes in those videos | 1.43 | 31 of 38 |
-| Matched face tracks in 20 additional clips | 14.40 | 4 of 31 |
+The reference uses the entire decoded duration at the encoded frame rate.
+For shorter intervals we ran detection continuously, then assigned each
+reported onset or reference center to its interval. Only complete,
+non-overlapping intervals contribute within each row. The desktop also
+shows partial final minutes.
 
-Using full video duration for both detectors on the nine videos, the mean
-absolute error fell from 3.66 at `a8536db` to 1.44 in the update. For the
-one-minute check, detection ran continuously. Each onset or reference
-center counted once in the minute containing it. We omitted partial minutes.
+| Interval | Samples | Previous MAE | Standard MAE | Detailed MAE |
+|---|---:|---:|---:|---:|
+| Whole recording | 9 | 1.29 | 0.53 | 0.47 |
+| 15 seconds | 166 | 2.23 | 1.44 | 0.77 |
+| 30 seconds | 81 | 1.96 | 1.23 | 0.66 |
+| 60 seconds | 38 | 1.43 | 0.90 | 0.53 |
+| 120 seconds | 17 | 1.32 | 0.58 | 0.40 |
 
-The last row is a separate stress test on [MPEblink](https://zenodo.org/records/7754768).
-We sampled 20 clips from the 135 sorted numeric test IDs with Python's
-`random.Random(20261221).sample(ids, 20)` and excluded four invalid blink
-intervals. After detection, we associated a track with an annotated person
-if the midpoint between the eyes fell inside their face box in more than
-half its usable frames. We took the longest eligible track by usable time
-for each person and compared its rate to the label count per visible minute.
-Only 31 of 41 annotated tracks had a match. Median usable time was about
-10 seconds, where a single extra blink changes the rate by 6 blinks/min.
-These figures use our rate calculation, separate from MPEblink's official
-evaluation.
+All three versions were within 2 blinks/min on all nine recordings.
+For individual minutes, the corresponding figures were 31, 35 and 36 of 38.
+For a comparison with older versions, using the **full file duration for
+every detector** gives MAE of 4.07 for April, 3.66 for the original checkout,
+1.44 for the previous version, 0.67 for Standard and 0.52 for Detailed.
+
+### Timing and skipped frames
+
+The authors describe Talking Face as 5,000 frames captured at 25 fps. Their
+AVI reports 30 fps. At the file's speed, the reference is 21.96 blinks/min
+and Detailed reports 20.88. Setting only the AVI timing fields to 25 fps,
+we verified all 5,000 decoded images were identical and ran detection again.
+Detailed still counted 58 against 61 labels. The rates became 17.40 and
+18.30 respectively. All main comparisons use the original download.
+Check the recording clock when interpreting rates from a re-encoded clip.
+
+All nine AVI files report 30 fps. We also reran them with a fixed frame
+step. These results describe subsampling those files. A native 15 fps
+camera may produce different images.
+
+| Frames processed | Samples/s | Standard MAE | Detailed MAE | Detailed matches |
+|---|---:|---:|---:|---:|
+| Every frame | 30 | 0.53 | 0.47 | 453 |
+| Every second frame | 15 | 1.38 | 1.33 | 417 |
+| Every third frame | 10 | 5.78 | 5.13 | 283 |
+| Every fifth frame | 6 | 10.37 | 10.78 | 71 |
+| Every tenth frame | 3 | Unavailable | Unavailable | 0 |
+
+At 3 samples/s, two low samples and a reopening cannot fit the duration
+rule. The reviewer leaves the rate blank.
+
+### High confidence mode
+
+This option filters measurements more aggressively. On the same nine videos
+it matched 392 labels with 42 extras and MAE 1.35. With the optional local
+eye-state CNN it matched 369 with 41 extras and MAE 2.31. All 24 removed
+events were on Talking Face, including 23 matched blinks. The EyeBlink8
+onsets were unchanged. These runs used the same environment with and without
+the local classifier. The tested classifier's SHA-256 was
+`76ad49ea6dafe137bc35aea2a723c8fbab5127eff5e6412fd3fb85a2c337e8fd`.
+
+## Edited footage with multiple people
+
+The [MPEblink test set](https://doi.org/10.5281/zenodo.7754768) by Wenzheng
+Zeng contains 135 clips. Twenty had been used for earlier checks. The
+remaining 115 were held out of tuning. They include 232 annotated face
+tracks and 1,361 valid blink intervals in 63,976 frames. One interval
+was invalid. This is a project-specific comparison. The
+[authors' evaluation](https://wenzhengzeng.github.io/mpeblink/) uses a different method.
+
+| Version | Matched | Extra | Missed | F1 | Rates available | MAE on those rates | Within 2 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Previous | 153 | 100 | 1,208 | 0.190 | 160/232 | 13.79 | 17/160 |
+| Standard | 181 | 101 | 1,180 | 0.220 | 142/232 | 13.13 | 10/142 |
+| Detailed | 408 | 111 | 953 | 0.434 | 145/232 | 9.03 | 33/145 |
+
+**Like-for-like comparison.** On the same 139 measurable tracks across
+96 clips, MAE fell from 13.98 to 13.29 with Standard and 9.05 with Detailed.
+Compared with the previous version, Detailed improved 80 rates, worsened
+29 and tied on 30. Only 31 of those 139 were within 2. The median usable
+time with Detailed was 9.7 seconds. One extra blink in that time changes
+the rate by about 6.2 blinks/min.
+
+Of Detailed's 953 misses, 648 had no tracked eye sample during the labelled
+closure and 740 had no usable sample, including those 648. A reviewer cannot
+recover an unseen closure from an eye trace alone. Even the eight measurable
+Detailed tracks without warnings had MAE 5.80. Warnings cannot certify a rate.
+
+On the earlier 20 clips (223 valid intervals, four excluded), MAE was 14.40
+on 31/41 tracks for the previous version, 13.74 on 27/41 for Standard
+and 6.42 on 30/41 for Detailed. These clips are reported separately.
+
+### Reproduce the edited-video check
+
+Use the authors' test files under their terms for non-commercial research.
+The script expects `MPEblink/test/1/video.mp4` and `annotation.json` through
+ID 135. Choose new output paths outside the checkout.
+
+```bash
+test_dir=/absolute/path/to/MPEblink/test
+python run_mpeblink_validation.py --test-dir "$test_dir" \
+  --split unseen --output /tmp/blink-standard.json
+python run_mpeblink_validation.py --test-dir "$test_dir" \
+  --split unseen --detailed --output /tmp/blink-detailed.json
+```
+
+- The script recreates the earlier sample with
+  `random.Random(20261221).sample(range(1, 136), 20)`. Use `--split previous`
+  for those IDs. It checks the selected files exist before starting.
+- The analyzer sees only the video. After detection, the scorer assigns
+  each eye region's midpoint to the enclosing reference face box. In an
+  overlap it uses the nearest center after scaling by box width and height.
+  For event scoring, use the owner at onset. An unassigned event is extra.
+  The labelled intervals are zero-based and inclusive.
+- For rates, require strictly more than half the track's usable samples
+  to belong to the same annotated person. Choose the eligible track with the
+  most usable time. Divide the reference count by minutes of visible face
+  boxes and compare with the app rate on that track. Missing measurements
+  stay in the availability denominator. Pair runs by clip and annotation
+  track for the like-for-like comparison.
+
+## A low-resolution check
+
+On 42 reconstructed [UBFC-rPPG face crops](https://huggingface.co/datasets/Horusprg/UBFC-rPPG-Faces),
+Detailed matched 238 of 258 [labelled blinks](https://doi.org/10.5281/zenodo.6470925)
+with 25 extras. MAE was 0.82 blinks/min, with 38 of 42 rates within 2.
+On the 41 sequences measurable by every version, MAE was 2.95 for Previous,
+3.54 for Standard and 0.84 for Detailed. These crops already isolate the
+face. Earlier project experiments used UBFC, so keep these numbers separate
+from the unseen test.
+
+The reconstruction took the first frame of each consecutive five-frame
+window and the remaining four frames of the final window. All 42 sequences
+matched the original frame counts (81,401 total). The encoded rates of the
+reconstructions differed from the sources by less than 0.001 fps. On three
+preselected uncropped sequences (subjects 1, 27 and 49), Detailed matched
+all 24 labels with four extras. This small cross-check cannot establish
+performance on the full uncropped dataset.
+
+Credit for [UBFC-rPPG](https://sites.google.com/view/ybenezeth/ubfcrppg)
+goes to S. Bobbia, R. Macwan, Y. Benezeth, A. Mansouri and J. Dubois,
+“Unsupervised skin tissue segmentation for remote photoplethysmography,”
+Pattern Recognition Letters, 2017. Blink annotations by Pedro Constantino
+and Diogo Ramalho, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## YouTube checks
+
+All three versions processed identical downloads of 23 public videos or
+excerpts. Only five previously unmeasured single-speaker clips had a
+frame-by-frame assessment suitable for a new whole-speaker rate check.
+A sixth was a montage with no stable view. One AI assistant examined
+chronological eye crops from 7,854 frames and recorded the marks before
+looking at the detector outputs. This is a small, subjective check from a
+single reviewer. It has no independent human consensus.
+
+| Version | Clear matches / 131 | Partial matches / 30 | Unmatched | MAE, clear only | MAE, including partial |
+|---|---:|---:|---:|---:|---:|
+| Previous | 102 | 25 | 10 | 6.14 | 5.21 |
+| Standard | 107 | 26 | 14 | 8.53 | 4.65 |
+| Detailed | 119 | 25 | 8 | 6.76 | 2.53 |
+
+Here the scorer pairs the closest available onset and marked low point
+within 0.2 seconds, using the track with the most usable time. Three long
+holds are separate. Neither reference definition counts those holds.
+Reference rates use the marked speaker interval. Detailed found more clear
+events but also counted partial movements. For clear-only rates, the previous
+version had slightly lower MAE. Check this distinction when reviewing footage.
+
+On three additional longer videos, we checked the first two minutes separately.
+Detailed reported 35 and 35 events against 35 and 34 clear closures in a
+teaching introduction. On a studio tutorial it reported 13 and 19 against
+7 and 9 clear closures, plus 6 and 10 partial ones. A moving lecturer could
+not be judged reliably. The other clips are demonstrations and diagnostic
+checks. A counter on screen is another algorithm, and an unlabelled clip
+cannot establish accuracy.
 
 ## Astra review
 
 Astra agreed with the annotation in a single Talking Face integration check.
-In a separate blinded check, we sent 12 sequences of 17 eye crops each from
-EyeBlink8 where the baseline and update disagreed. Astra correctly classified
-four blinks and five non-blinks and marked three real blinks unclear. This
-small, selected sample cannot establish an improvement in full-video rates.
-The automatic benchmarks require no remote model requests.
+In a separate blinded check, it received 12 selected EyeBlink8 sequences of
+17 eye crops each where the original checkout and previous version disagreed.
+It correctly classified four blinks and five non-blinks and marked three
+real blinks unclear. This small, selected sample cannot establish an
+improvement in full-video rates. The desktop sends a shorter preview of
+five to nine crops only after confirmation. Reviewing using **D** or **I**
+alone is local.
 
-## Run the comparison
+## Run the Talking Face and EyeBlink8 comparison
 
 Install the project from the [checkout](../README.md) and unpack
 [Talking Face](https://www.blinkingmatters.com/files/upload/research/talkingFace.zip)
@@ -125,15 +265,20 @@ do
 done
 ```
 
-Check that both datasets are found and that the subject counts are 1 and 8.
+For Detailed, follow the [setup instructions](../README.md#optional-detailed-mode)
+and add `--detailed` to the validation command. Change the output filenames
+to keep both runs. Check that both datasets are found and that the subject
+counts are 1 and 8.
 The report includes per-clip counts, FPS, frames processed and the detector
 name when available. The separate `--use-cnn` benchmark requires PyTorch
 and a local `blinkcounter/models/eye_state_classifier.pth`. The evaluator
-stops if that classifier is unavailable. To reproduce
-the baseline, run the same evaluator with the `blinkcounter` package from
-`a8536db` in a separate checkout. That detector expects the 68-point dlib
-predictor in `blinkcounter/models/`. The updated detector uses the same
-weights bundled with `face-recognition-models`.
+stops if that classifier is unavailable.
+
+To reproduce previous results, copy the current validation scripts into
+a separate checkout of `d823f51` and run them there without `--detailed`.
+Use `a8536db` for the original checkout. That detector expects the 68-point
+dlib predictor in `blinkcounter/models/`. The current app uses the same weights
+bundled with `face-recognition-models`.
 
 To reproduce the historical model, use an isolated checkout of `88074ca`
 with its own `train_temporal_blink_model.py` importable and its original
@@ -147,7 +292,8 @@ The temporal weights had the following SHA-256 digest.
 ```
 
 The runs used Python 3.14.6, NumPy 2.4.4, OpenCV 4.13.0.92, dlib 20.0.1,
-face-recognition 1.3.0 and face-recognition-models 0.3.0. The SHA-256
+face-recognition 1.3.0 and face-recognition-models 0.3.0. Detailed uses
+MediaPipe 0.10.33 and Face Landmarker float16 v1. The SHA-256
 checksums identify the archives used for these measurements.
 
 ```text
