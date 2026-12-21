@@ -8,7 +8,6 @@ from pathlib import Path
 from PyQt6.QtCore import QThread, Qt, QTimer, pyqtSignal
 from PyQt6.QtWidgets import (
     QAbstractItemView,
-    QCheckBox,
     QFileDialog,
     QFrame,
     QHBoxLayout,
@@ -27,8 +26,9 @@ from PyQt6.QtWidgets import (
 
 from blinkcounter.core.models import VideoSource
 from blinkcounter.gui.demo import DemoPanel, demo_result
-from blinkcounter.gui.theme import BLUE, MUTED, button, icon, label, rule
+from blinkcounter.gui.theme import BLUE, MUTED, Selector, button, icon, label, rule
 from blinkcounter.sample_videos import SAMPLE_VIDEOS
+from blinkcounter.services import landmarker
 
 VIDEO_EXTENSIONS = (".mp4", ".avi", ".mkv", ".mov", ".webm", ".m4v")
 
@@ -38,18 +38,26 @@ class AnalysisWorker(QThread):
 
     progress = pyqtSignal(float, str)
 
-    def __init__(self, sources: list[str], strict: bool, parent: QWidget) -> None:
+    def __init__(self, sources: list[str], mode: str, parent: QWidget) -> None:
         super().__init__(parent)
         self.sources = sources
-        self.strict = strict
+        self.mode = mode
         self.result = None
         self.error = ""
 
     def run(self) -> None:
         try:
+            if self.mode == "download":
+                self.progress.emit(0.1, "Downloading the local face model")
+                landmarker.setup_model(cancelled=self.isInterruptionRequested)
+                self.progress.emit(1, "Model verified")
+                return
+
             from blinkcounter.core.batch_analyzer import BatchAnalyzer
 
-            batch = BatchAnalyzer(high_confidence=self.strict).analyze(
+            batch = BatchAnalyzer(
+                high_confidence=self.mode == "strict", detailed=self.mode == "detailed"
+            ).analyze(
                 self.sources,
                 self.progress.emit,
                 cancelled=self.isInterruptionRequested,
@@ -67,7 +75,7 @@ class AnalysisWorker(QThread):
 
 
 class Sources(QWidget):
-    analyze = pyqtSignal(list, bool)
+    analyze = pyqtSignal(list, str)
     demo = pyqtSignal()
     cancel = pyqtSignal()
 
@@ -180,11 +188,19 @@ class Sources(QWidget):
         add_link.clicked.connect(self.add_link)
         entry.addWidget(add_link)
         controls.addLayout(entry)
-        self.strict = QCheckBox("High confidence only")
-        self.strict.setToolTip(
-            "Skip lower-quality frames and tracks with less than three seconds of usable footage."
-        )
-        controls.addWidget(self.strict)
+        modes = QHBoxLayout()
+        modes.addWidget(label("Detector", "bold"))
+        self.detector = Selector()
+        self.detector.setAccessibleName("Local blink detector")
+        self.detector.addItem("Standard", "standard")
+        self.detector.addItem("Detailed · MediaPipe", "detailed")
+        self.detector.addItem("High confidence only", "strict")
+        self.detector.currentIndexChanged.connect(self.refresh_detector)
+        modes.addWidget(self.detector, 1)
+        self.mode_note = label("Local", "caption")
+        modes.addWidget(self.mode_note)
+        self.setup_action = ""
+        controls.addLayout(modes)
         layout.addWidget(self.input_area, 1)
 
         self.message = label("", "warning", wrap=True)
@@ -215,6 +231,30 @@ class Sources(QWidget):
         self.example = DemoPanel()
         self.example.try_demo.clicked.connect(self.demo)
         split.addWidget(self.example, 4)
+        self.refresh_detector()
+
+    def refresh_detector(self) -> None:
+        self.setup_action = ""
+        mode = self.detector.currentData()
+        self.message.hide()
+        status = "Local"
+        tip = "Measures eyelid opening with the built-in landmark detector."
+        if mode == "strict":
+            tip = "Skip lower-quality frames and tracks with less than three usable seconds."
+        elif mode == "detailed":
+            tip = "Check both eyelids with the local MediaPipe model. No frames are uploaded."
+            if not landmarker.has_mediapipe():
+                self.setup_action, status = "install", "Setup needed"
+            else:
+                try:
+                    landmarker.load_model()
+                except landmarker.SetupError:
+                    self.setup_action, status = "download", "Model needed"
+                else:
+                    status = "Ready offline"
+        self.mode_note.setText(status)
+        self.detector.setToolTip(tip)
+        self._refresh_action()
 
     def browse(self) -> None:
         files, _ = QFileDialog.getOpenFileNames(
@@ -227,8 +267,13 @@ class Sources(QWidget):
 
     def _refresh_action(self) -> None:
         count = len(self.paths) + bool(self.url.text().strip())
-        self.start.setText(f"Analyze {count} videos" if count > 1 else "Analyze video")
-        self.start.setEnabled(count > 0)
+        action = f"Analyze {count} videos" if count > 1 else "Analyze video"
+        if self.setup_action == "install":
+            action = "Show MediaPipe setup instructions"
+        elif self.setup_action == "download":
+            action = "Download face model (3.8 MB)"
+        self.start.setText(action)
+        self.start.setEnabled(bool(self.setup_action) or count > 0)
 
     def add_link(self) -> bool:
         value = self.url.text().strip()
@@ -277,10 +322,24 @@ class Sources(QWidget):
         self._refresh_action()
 
     def _start(self) -> None:
+        if self.setup_action == "install":
+            QMessageBox.information(
+                self,
+                "Set up detailed detection",
+                "Close the app and run these commands in the project environment.\n\n"
+                "python -m pip install -e '.[gui,detailed]'\n"
+                "theblinktest setup-detailed\n\n"
+                "This installs MediaPipe and verifies a local face model from Google. "
+                "You can always use Standard without installing this extra.",
+            )
+            return
+        if self.setup_action == "download":
+            self.analyze.emit([], "download")
+            return
         if self.url.text().strip() and not self.add_link():
             return
         if self.paths:
-            self.analyze.emit(self.paths.copy(), self.strict.isChecked())
+            self.analyze.emit(self.paths.copy(), self.detector.currentData())
 
     def set_busy(self, busy: bool) -> None:
         self.setAcceptDrops(not busy)
@@ -388,11 +447,14 @@ class MainWindow(QMainWindow):
     def demo(self) -> None:
         self.show_result(demo_result(), demo=True)
 
-    def analyze(self, paths: list[str], strict: bool) -> None:
-        if self.worker or self.results or not paths:
+    def analyze(self, paths: list[str], mode: str) -> None:
+        if self.worker or self.results or (not paths and mode != "download"):
             return
         self.sources.set_busy(True)
-        self.worker = AnalysisWorker(paths, strict, self)
+        if mode == "download":
+            self.sources.heading.setText("Setting up detailed detection")
+            self.sources.intro.setText("Downloading from Google and verifying the model locally.")
+        self.worker = AnalysisWorker(paths, mode, self)
         self.worker.progress.connect(self.sources.update_progress)
         self.worker.finished.connect(self._finished)
         self.worker.start()
@@ -407,6 +469,7 @@ class MainWindow(QMainWindow):
         worker, self.worker = self.worker, None
         worker.deleteLater()
         self.sources.set_busy(False)
+        self.sources.refresh_detector()
         if self._closing:
             QTimer.singleShot(0, self.close)
         elif worker.error:
@@ -459,6 +522,9 @@ class MainWindow(QMainWindow):
             "About TheBlinkTest",
             "Drop videos or add YouTube links. Local files are processed on this device. "
             "YouTube links are downloaded and cached.\n\n"
+            "Standard measures eyelid opening. Detailed uses local MediaPipe expression "
+            "scores as well. High confidence only skips lower-quality frames. "
+            "Check the notes above the player before comparing rates.\n\n"
             "Select an event or drag on the eye-openness trace. Space plays or pauses. "
             "Use ← and → to step by one frame and R to replay a blink. Select any eye crop to see "
             "that frame. Keep or exclude a detection, or add a missed blink. "

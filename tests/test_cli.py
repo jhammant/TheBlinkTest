@@ -106,7 +106,7 @@ def test_gui_demo_never_downloads_a_model(monkeypatch):
         cli.main()
 
     assert exit.value.code == 0
-    assert invoked == [([], {"demo": True, "strict": False})]
+    assert invoked == [([], {"demo": True, "strict": False, "detailed": False})]
 
 
 @pytest.mark.parametrize(

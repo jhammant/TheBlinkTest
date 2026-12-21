@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections import deque
 
 import numpy as np
@@ -12,6 +13,23 @@ from blinkcounter.constants import (
     MIN_BLINK_DURATION_MS,
 )
 from blinkcounter.core.models import BlinkEvent, EyeState
+
+
+def eye_box(eyes: np.ndarray, width: int, height: int) -> tuple[int, int, int, int]:
+    """Bound both eyes. Scale padding by their span so closed eyes stay in view."""
+    points = eyes.reshape(-1, 2)
+    x1, y1 = points.min(axis=0)
+    x2, y2 = points.max(axis=0)
+    span = x2 - x1
+    pad_x = span * 0.09
+    center = (y1 + y2) / 2
+    half_height = max((y2 - y1) / 2 + span * 0.05, span * 0.17)
+    return (
+        max(0, int(x1 - pad_x)),
+        max(0, int(center - half_height)),
+        min(width, math.ceil(x2 + pad_x)),
+        min(height, math.ceil(center + half_height)),
+    )
 
 
 def calculate_ear(eye_landmarks: np.ndarray) -> float:

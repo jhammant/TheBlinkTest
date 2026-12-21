@@ -26,7 +26,7 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Image Recognition",
 ]
 dependencies = [
-    "opencv-python>=4.8.0",
+    "opencv-contrib-python==4.13.0.92",  # Also required by MediaPipe. Install one cv2 package.
     "dlib>=19.24.0",
     "face-recognition==1.3.0",
     "face-recognition-models==0.3.0",
@@ -42,6 +42,9 @@ dependencies = [
 gui = [
     "PyQt6>=6.5.0",
 ]
+detailed = [
+    "mediapipe==0.10.33",
+]
 ml = [
     "torch>=2.0.0",
     "torchvision>=0.15.0",
@@ -52,7 +55,7 @@ dev = [
     "ruff==0.15.8",
 ]
 all = [
-    "theblinktest[gui,ml]",
+    "theblinktest[gui,ml,detailed]",
 ]
 
 [project.scripts]

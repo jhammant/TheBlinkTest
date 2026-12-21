@@ -257,11 +257,13 @@ def main(argv: list[str] | None = None) -> None:
         "--output-dir", default=None,
         help="Directory to save downloaded videos (default: temp dir)",
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--high-confidence", action="store_true",
         help="Only analyze high-quality segments (frontal, well-lit, stable). "
              "Discards ambiguous periods for more accurate rates on long videos.",
     )
+    mode.add_argument("--detailed", action="store_true", help="Use the local MediaPipe model")
     parser.add_argument(
         "--frame-skip", type=int, default=1,
         help="Process every Nth frame. 1=every frame (accurate), 2=2x faster, 3=3x faster (default: 1)",
@@ -275,6 +277,14 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
     if not args.name.strip() or min(args.videos, args.max_duration, args.frame_skip) < 1:
         parser.error("Provide a name and positive video count, duration and frame stride.")
+
+    if args.detailed:
+        from blinkcounter.services.landmarker import SetupError, load_model
+
+        try:
+            load_model()
+        except SetupError as exc:
+            parser.error(str(exc))
 
     if args.cookies_from_browser:
         os.environ["BLINKCOUNTER_COOKIES_BROWSER"] = args.cookies_from_browser
@@ -341,7 +351,11 @@ def main(argv: list[str] | None = None) -> None:
             print(f"\r         Analyzing... {pct}% ({elapsed_so_far:.0f}s)", end="", flush=True)
 
         try:
-            analyzer = VideoAnalyzer(high_confidence=args.high_confidence, frame_skip=args.frame_skip)
+            analyzer = VideoAnalyzer(
+                high_confidence=args.high_confidence,
+                frame_skip=args.frame_skip,
+                detailed=args.detailed,
+            )
             result = analyzer.analyze(local_path, _progress)
             elapsed = time.time() - analyze_start
         except Exception as e:

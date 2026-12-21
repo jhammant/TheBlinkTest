@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 from collections.abc import Callable
 from concurrent.futures import CancelledError
+from contextlib import ExitStack
 
 import cv2
 import numpy as np
@@ -17,9 +18,11 @@ from blinkcounter.core.blink_detector import (
     calculate_ear,
     check_ear_symmetry,
     estimate_head_pose,
+    eye_box,
     is_face_frontal,
 )
 from blinkcounter.core.eye_classifier import EyeStateClassifier
+from blinkcounter.core.detailed import DetailedDetector, detailed_blinks
 from blinkcounter.core.local_blinks import refine_blinks
 from blinkcounter.core.models import AnalysisResult, EyeSample, Person
 
@@ -28,23 +31,6 @@ Cancelled = Callable[[], bool]
 
 # A one-pixel change becomes a large fraction of the lid opening at small scales.
 MIN_EYE_BOX_WIDTH = 48
-
-
-def eye_box(eyes: np.ndarray, width: int, height: int) -> tuple[int, int, int, int]:
-    """Bound both eyes. Scale padding by their span so closed eyes stay in view."""
-    points = eyes.reshape(-1, 2)
-    x1, y1 = points.min(axis=0)
-    x2, y2 = points.max(axis=0)
-    span = x2 - x1
-    pad_x = span * 0.09
-    center = (y1 + y2) / 2
-    half_height = max((y2 - y1) / 2 + span * 0.05, span * 0.17)
-    return (
-        max(0, int(x1 - pad_x)),
-        max(0, int(center - half_height)),
-        min(width, math.ceil(x2 + pad_x)),
-        min(height, math.ceil(center + half_height)),
-    )
 
 
 def _extract_eye_crop(
@@ -91,11 +77,15 @@ class VideoAnalyzer:
         use_cnn: bool = False,
         high_confidence: bool = False,
         frame_skip: int = 0,
+        detailed: bool = False,
     ) -> None:
         # max_workers is retained for callers of the original constructor.
         # Tracking and state transitions must operate on the same ordered stream.
         if frame_skip < 0:
             raise ValueError("Frame stride cannot be negative.")
+        if detailed and (high_confidence or use_cnn):
+            raise ValueError("Choose detailed mode or the original eye classifier.")
+        self._detailed = detailed
         self._step = frame_skip or VIDEO_FRAME_SKIP
         self._strict = high_confidence
         self._use_cnn = use_cnn or high_confidence
@@ -110,8 +100,9 @@ class VideoAnalyzer:
         """Decode each frame once. Exceptions and cancellation release the decoder."""
         from blinkcounter.core.face_tracker import FaceTracker
 
-        cap = cv2.VideoCapture(video_path)
-        try:
+        with ExitStack() as resources:
+            cap = cv2.VideoCapture(video_path)
+            resources.callback(cap.release)
             if not cap.isOpened():
                 raise ValueError(f"Cannot open video: {video_path}")
             fps = cap.get(cv2.CAP_PROP_FPS)
@@ -120,6 +111,9 @@ class VideoAnalyzer:
                     "This video has no readable frame rate. Try a constant-frame-rate export."
                 )
             total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+            detailed = DetailedDetector() if self._detailed else None
+            if detailed is not None:
+                resources.callback(detailed.close)
             tracker = FaceTracker(detect_interval=10)
             machines: dict[str, BlinkStateMachine] = {}
             tracks: dict[str, Person] = {}
@@ -142,9 +136,13 @@ class VideoAnalyzer:
                     machines.clear()
                     cuts.add(index)
                 for person, eyes, landmarks in faces:
+                    tracks[person.id] = person
+                    if detailed is not None:
+                        box = eye_box(eyes, frame.shape[1], frame.shape[0])
+                        detailed.measure(frame, index, person, box)
+                        continue
                     if person.id not in machines:
                         machines[person.id] = BlinkStateMachine(person.id)
-                        tracks[person.id] = person
                     self._measure(
                         frame,
                         index,
@@ -161,8 +159,6 @@ class VideoAnalyzer:
                         min(frame_number / total, 0.99) if total > 0 else 0.0,
                         f"Reading frame {frame_number:,}" + (f" of {total:,}" if total > 0 else ""),
                     )
-        finally:
-            cap.release()
 
         if not processed:
             raise ValueError("No video frames could be decoded. Try another file or codec.")
@@ -174,7 +170,12 @@ class VideoAnalyzer:
             for person in tracks.values():
                 if cancelled and cancelled():
                     raise CancelledError()
-                refine_blinks(person, fps, self._step, cuts)
+                if detailed is not None:
+                    person.blink_events = detailed_blinks(
+                        person, detailed.scores.get(person.id, {}), fps, self._step, cuts
+                    )
+                else:
+                    refine_blinks(person, fps, self._step, cuts)
 
         persons = []
         for person in tracker.get_persons():
@@ -198,6 +199,13 @@ class VideoAnalyzer:
             persons = [p for p in persons if p.total_visible_duration >= 1.0 or p.blink_count]
         if progress_callback:
             progress_callback(1.0, "Analysis complete")
+        detector = "Standard"
+        if self._detailed:
+            detector = "Detailed"
+        elif self._strict:
+            detector = "High confidence"
+        elif classifier_active:
+            detector = "CNN"
         return AnalysisResult(
             video_source=video_path,
             local_path=video_path,
@@ -206,11 +214,7 @@ class VideoAnalyzer:
             frames_processed=processed,
             persons=persons,
             frame_step=self._step,
-            detector="High confidence"
-            if self._strict
-            else "CNN"
-            if classifier_active
-            else "Standard",
+            detector=detector,
         )
 
     def _measure(

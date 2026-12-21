@@ -8,6 +8,7 @@ import warnings
 from pathlib import Path
 
 from blinkcounter.core.models import VideoSource
+from blinkcounter.services.landmarker import SetupError, has_mediapipe, load_model, setup_model
 
 warnings.filterwarnings("ignore", message="pkg_resources is deprecated")
 
@@ -25,6 +26,9 @@ def main() -> None:
         description="Measure and review blink events in video.",
     )
     commands = parser.add_subparsers(dest="command", required=True)
+    setup = commands.add_parser(
+        "setup-detailed", help="Download and verify the 3.8 MB local MediaPipe model"
+    )
     analyze = commands.add_parser("analyze", help="Search YouTube for a person")
     analyze.add_argument("name", help="Person's name to search for")
     analyze.add_argument("--videos", type=int, default=3, help="Number of videos (default 3)")
@@ -46,11 +50,23 @@ def main() -> None:
             "--frame-skip", type=_stride, default=1, help="Process every Nth frame"
         )
     for command in (analyze, video, gui):
-        command.add_argument(
-            "--high-confidence", action="store_true", help="Use only clear segments"
+        mode = command.add_mutually_exclusive_group()
+        mode.add_argument("--high-confidence", action="store_true", help="Use only clear segments")
+        mode.add_argument(
+            "--detailed", action="store_true", help="Measure both eyelids with local MediaPipe"
         )
 
     args = parser.parse_args()
+
+    if args.command == "setup-detailed":
+        try:
+            model = setup_model()
+        except SetupError as exc:
+            setup.error(str(exc))
+        print(f"Verified face model at {model}")
+        if not has_mediapipe():
+            print("Install the detector with python -m pip install -e '.[detailed]'.")
+        return
 
     if args.command == "gui":
         if args.sources and args.demo:
@@ -58,7 +74,14 @@ def main() -> None:
         from blinkcounter.main import main as gui_main
 
         try:
-            sys.exit(gui_main(args.sources, demo=args.demo, strict=args.high_confidence))
+            sys.exit(
+                gui_main(
+                    args.sources,
+                    demo=args.demo,
+                    strict=args.high_confidence,
+                    detailed=args.detailed,
+                )
+            )
         except ModuleNotFoundError as exc:
             if exc.name != "PyQt6":
                 raise
@@ -78,12 +101,19 @@ def main() -> None:
         ]
         if args.high_confidence:
             arguments.append("--high-confidence")
+        if args.detailed:
+            arguments.append("--detailed")
         analyze_main(arguments)
         return
 
     from blinkcounter.core.review import ReviewSession
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
+    if args.detailed:
+        try:
+            load_model()
+        except SetupError as exc:
+            video.error(str(exc))
     path = args.path
     for output in (args.events_csv, args.summary_csv):
         if output and (output.suffix.lower() != ".csv" or output.resolve() == Path(path).resolve()):
@@ -111,7 +141,9 @@ def main() -> None:
         if sys.stdout.isatty():
             print(f"\r  {value:.0%}", end="", flush=True)
 
-    analyzer = VideoAnalyzer(high_confidence=args.high_confidence, frame_skip=args.frame_skip)
+    analyzer = VideoAnalyzer(
+        high_confidence=args.high_confidence, frame_skip=args.frame_skip, detailed=args.detailed
+    )
     try:
         result = analyzer.analyze(path, progress)
         result.video_source = args.path

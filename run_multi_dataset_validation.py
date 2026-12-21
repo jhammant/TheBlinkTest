@@ -190,12 +190,16 @@ def match_blinks(
 
 
 def analyze_subject(
-    video_path: str, gt_frames: list[int], tolerance: float = 0.5, use_cnn: bool = False
+    video_path: str,
+    gt_frames: list[int],
+    tolerance: float = 0.5,
+    use_cnn: bool = False,
+    detailed: bool = False,
 ) -> dict:
     """Run blink detection on a video and compare against ground truth."""
     from blinkcounter.core.video_analyzer import VideoAnalyzer
 
-    analyzer = VideoAnalyzer(use_cnn=use_cnn)
+    analyzer = VideoAnalyzer(use_cnn=use_cnn, detailed=detailed)
     result = analyzer.analyze(video_path, lambda v, m="": None)
 
     main = max(result.persons, key=lambda p: p.total_visible_duration, default=None)
@@ -212,7 +216,11 @@ def analyze_subject(
 
 
 def run_dataset(
-    name: str, subjects: list[tuple[str, str, list[int]]], tolerance: float, use_cnn: bool = False
+    name: str,
+    subjects: list[tuple[str, str, list[int]]],
+    tolerance: float,
+    use_cnn: bool = False,
+    detailed: bool = False,
 ) -> dict:
     """Run validation on a dataset and return aggregate metrics."""
     if not subjects:
@@ -230,7 +238,9 @@ def run_dataset(
 
     for subject_name, video_path, gt_frames in subjects:
         print(f"  {subject_name}: {len(gt_frames)} GT blinks...", end=" ", flush=True)
-        metrics = analyze_subject(video_path, gt_frames, tolerance, use_cnn=use_cnn)
+        metrics = analyze_subject(
+            video_path, gt_frames, tolerance, use_cnn=use_cnn, detailed=detailed
+        )
         metrics["name"] = subject_name
         all_metrics.append(metrics)
         total_tp += metrics["tp"]
@@ -259,6 +269,7 @@ def run_dataset(
             "f1": f1,
             "tolerance_seconds": tolerance,
             "use_cnn": use_cnn,
+            "detailed": detailed,
             "subjects": len(all_metrics),
             "per_subject": all_metrics,
         }
@@ -279,9 +290,11 @@ def main():
     parser.add_argument("--ubfc-vid-dir", default="/tmp/blinkcounter_test/ubfc_videos")
     parser.add_argument("--eyeblink8-dir", default="/tmp/blinkcounter_test/eyeblink8/eyeblink8")
     parser.add_argument("--talking-face-dir", default="/tmp/blinkcounter_test/talking_face")
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
         "--use-cnn", action="store_true", help="Enable CNN eye-state confirmation gate"
     )
+    mode.add_argument("--detailed", action="store_true", help="Use local MediaPipe measurements")
     parser.add_argument(
         "--output", type=Path, default=Path(__file__).parent / "multi_dataset_results.json"
     )
@@ -295,14 +308,22 @@ def main():
         subjects = load_eyeblink8_annotations(args.eyeblink8_dir)
         if subjects:
             results["eyeblink8"] = run_dataset(
-                "EyeBlink8", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+                "EyeBlink8",
+                subjects,
+                tolerance=args.tolerance,
+                use_cnn=args.use_cnn,
+                detailed=args.detailed,
             )
 
     if args.dataset in ("all", "talking_face"):
         subjects = load_talking_face_annotations(args.talking_face_dir)
         if subjects:
             results["talking_face"] = run_dataset(
-                "Talking Face", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+                "Talking Face",
+                subjects,
+                tolerance=args.tolerance,
+                use_cnn=args.use_cnn,
+                detailed=args.detailed,
             )
 
     if args.dataset in ("all", "ubfc"):
@@ -318,7 +339,11 @@ def main():
                         break
             if subjects:
                 results["ubfc"] = run_dataset(
-                    "UBFC-rPPG", subjects, tolerance=args.tolerance, use_cnn=args.use_cnn
+                    "UBFC-rPPG",
+                    subjects,
+                    tolerance=args.tolerance,
+                    use_cnn=args.use_cnn,
+                    detailed=args.detailed,
                 )
 
     # Grand total across all datasets

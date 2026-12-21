@@ -20,7 +20,7 @@ from blinkcounter.gui.demo import demo_result
 from blinkcounter.gui.main_window import MainWindow
 from blinkcounter.gui.review_dialog import AdviceDialog, ReviewDialog
 from blinkcounter.gui.theme import install_theme
-from blinkcounter.services import astra
+from blinkcounter.services import astra, landmarker
 
 CLICK = Qt.MouseButton.LeftButton
 
@@ -38,6 +38,7 @@ def window(app, monkeypatch):
         raise AssertionError("The desktop suite must not call a model")
 
     monkeypatch.setattr(astra, "review", offline)
+    monkeypatch.setattr(landmarker, "setup_model", offline)
     win = MainWindow()
     win.show()
     app.processEvents()
@@ -380,3 +381,84 @@ def test_analysis_worker_error_allows_retry(window, tmp_path):
     assert window.results is None
     assert "Cannot open video" in window.sources.message.text()
     assert window.sources.start.isEnabled()
+
+
+def test_optional_detector_setup_does_not_start_a_job(window, monkeypatch):
+    sources = window.sources
+    instructions = []
+    monkeypatch.setattr(landmarker, "has_mediapipe", lambda: False)
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: instructions.append(args[2]))
+
+    assert sources.detector.currentData() == "standard"
+    sources.detector.setCurrentIndex(sources.detector.findData("detailed"))
+    sources.start.click()
+
+    assert window.worker is None
+    assert len(instructions) == 1
+    assert "gui,detailed" in instructions[0] and "setup-detailed" in instructions[0]
+    sources.detector.setCurrentIndex(sources.detector.findData("standard"))
+    assert not sources.start.isEnabled()
+
+
+def test_model_download_retries_and_preserves_unsubmitted_url(window, monkeypatch):
+    sources = window.sources
+    url = "https://youtu.be/H8VdMxTxgKA"
+    requests = []
+
+    def load():
+        if len(requests) < 2:
+            raise landmarker.SetupError("Missing")
+        return b"verified"
+
+    def setup(*, cancelled):
+        requests.append(cancelled())
+        if len(requests) == 1:
+            raise landmarker.SetupError("Download failed")
+
+    monkeypatch.setattr(landmarker, "has_mediapipe", lambda: True)
+    monkeypatch.setattr(landmarker, "load_model", load)
+    monkeypatch.setattr(landmarker, "setup_model", setup)
+    sources.url.setText(url)
+    sources.detector.setCurrentIndex(sources.detector.findData("detailed"))
+    assert not requests
+    assert "3.8 MB" in sources.start.text()
+    sources.start.click()
+    wait_until(lambda: window.worker is None)
+    assert sources.message.isVisible() and sources.message.text() == "Download failed"
+    assert sources.start.isEnabled()
+
+    sources.start.click()
+    wait_until(lambda: window.worker is None)
+
+    assert requests == [False, False]
+    assert sources.mode_note.text() == "Ready offline"
+    assert sources.start.text() == "Analyze video"
+    assert not sources.message.isVisible()
+    assert sources.url.text() == url and not sources.paths
+    assert window.results is None
+
+
+@pytest.mark.parametrize("mode", ["standard", "detailed", "strict"])
+def test_analysis_worker_selects_one_local_detector(window, tmp_path, monkeypatch, mode):
+    from blinkcounter.core import batch_analyzer
+
+    selected = []
+
+    def analyze(analyzer, *args, **kwargs):
+        selected.append((analyzer._detailed, analyzer._high_confidence))
+        return BatchResult([demo_result()])
+
+    clip = tmp_path / "movie.mp4"
+    clip.touch()
+    monkeypatch.setattr(batch_analyzer.BatchAnalyzer, "analyze", analyze)
+    monkeypatch.setattr(landmarker, "has_mediapipe", lambda: True)
+    monkeypatch.setattr(landmarker, "load_model", lambda: b"verified")
+    sources = window.sources
+    sources.add_sources([str(clip)])
+    sources.detector.setCurrentIndex(sources.detector.findData(mode))
+
+    sources.start.click()
+    wait_until(lambda: window.worker is None)
+
+    assert selected == [(mode == "detailed", mode == "strict")]
+    assert window.results is not None

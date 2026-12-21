@@ -5,7 +5,13 @@ from __future__ import annotations
 import sys
 
 
-def main(sources: list[str] | None = None, *, demo: bool = False, strict: bool = False) -> int:
+def main(
+    sources: list[str] | None = None,
+    *,
+    demo: bool = False,
+    strict: bool = False,
+    detailed: bool = False,
+) -> int:
     from PyQt6.QtWidgets import QApplication
 
     from blinkcounter.gui.main_window import MainWindow
@@ -16,7 +22,10 @@ def main(sources: list[str] | None = None, *, demo: bool = False, strict: bool =
     app.setOrganizationName("TheBlinkTest")
     install_theme(app)
     window = MainWindow()
-    window.sources.strict.setChecked(strict)
+    selector = window.sources.detector
+    selector.setCurrentIndex(
+        selector.findData("detailed" if detailed else "strict" if strict else "standard")
+    )
     if demo:
         window.demo()
     elif sources:

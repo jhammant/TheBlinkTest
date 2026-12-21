@@ -31,6 +31,33 @@ machine as real footage, with a simulated eye-openness signal. It needs no
 video, account or network connection. The real detector uses the dlib
 landmarks already supplied by `face-recognition-models`.
 
+### Optional Detailed mode
+
+For a closer check of each eyelid, choose **Detailed · MediaPipe** in the
+detector menu. It does more work on each frame. Install the extra and
+download Google's [Face Landmarker model](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
+once from the project directory.
+
+```bash
+python -m pip install -e '.[gui,detailed]'
+theblinktest setup-detailed
+theblinktest gui --detailed
+theblinktest video interview.mp4 --detailed --summary-csv results.csv
+```
+
+The desktop **Download face model** button performs the same setup. The app
+verifies the 3.8 MB file against a pinned SHA-256 digest and keeps it in
+`~/.cache/blinkcounter/models/`. It also accepts an identical
+`blinkcounter/models/face_landmarker.task` in a checkout. No model download
+happens during analysis. Both Standard and Detailed run on the computer.
+Astra review is a separate, optional step.
+
+Use a fresh virtual environment when upgrading from `opencv-python`. This
+version uses [`opencv-contrib-python`](https://pypi.org/project/opencv-contrib-python/4.13.0.92/)
+for both detectors. The OpenCV packages share the same `cv2` module and
+installing both can break imports. If MediaPipe is unavailable on your
+platform, use the default install with `.[gui]`.
+
 ## Review a video
 
 1. Start `theblinktest gui` and drop in one or more videos. You can also add
@@ -126,6 +153,13 @@ against nearby open eyes. This catches changes in the person's baseline and
 can recover a brief dip after a squint. A recovered blink requires adjacent
 low samples, a visible reopening and an uninterrupted view within one shot.
 This pass is disabled when using the optional eye classifier.
+
+Detailed runs the [MediaPipe Face Landmarker](https://ai.google.dev/edge/mediapipe/solutions/vision/face_landmarker/python)
+on each tracked face. It checks for a rise and fall in both eye closure
+scores together with a drop in eyelid opening. Scores describe movement
+and are not calibrated probabilities. Check partial closures, scene cuts,
+small faces and reflections before relying on the result. The demo uses a
+synthetic signal regardless of the detector selected.
 
 Rates use the time with usable eye measurements. Coverage divides that time
 by the entire clip length. **High confidence only** uses a stricter quality

@@ -26,8 +26,9 @@ logger = logging.getLogger(__name__)
 class BatchAnalyzer:
     """Analyzes multiple videos and matches persons across them."""
 
-    def __init__(self, high_confidence: bool = False) -> None:
+    def __init__(self, high_confidence: bool = False, *, detailed: bool = False) -> None:
         self._high_confidence = high_confidence
+        self._detailed = detailed
 
     def analyze(
         self,
@@ -56,7 +57,11 @@ class BatchAnalyzer:
         video_results: list[AnalysisResult] = []
         total_sources = len(video_sources)
 
-        analyzer = VideoAnalyzer(high_confidence=self._high_confidence)
+        analyzer = VideoAnalyzer(high_confidence=self._high_confidence, detailed=self._detailed)
+        if self._detailed:
+            from blinkcounter.services.landmarker import load_model
+
+            load_model()  # Validate setup before accessing any queued YouTube link.
         for idx, source in enumerate(video_sources):
 
             def report(fraction: float, message: str) -> None:

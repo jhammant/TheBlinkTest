@@ -250,6 +250,32 @@ def test_worker_can_cancel_and_propagate_tracker_errors(clip, tracked, monkeypat
         VideoAnalyzer().analyze(clip)
 
 
+@pytest.mark.parametrize("cancel", [True, False])
+def test_detailed_worker_releases_model_and_video_on_interruption(
+    clip, tracked, monkeypatch, cancel
+):
+    cap = cv2.VideoCapture(clip)
+    calls = []
+
+    class Model:
+        def measure(self, *args):
+            calls.append("measure")
+            if not cancel:
+                raise RuntimeError("inference failed")
+
+        def close(self):
+            calls.append("closed")
+
+    monkeypatch.setattr(cv2, "VideoCapture", lambda path: cap)
+    monkeypatch.setattr("blinkcounter.core.video_analyzer.DetailedDetector", Model)
+
+    with pytest.raises(CancelledError if cancel else RuntimeError):
+        VideoAnalyzer(detailed=True).analyze(clip, cancelled=lambda: bool(calls))
+
+    assert calls == ["measure", "closed"]
+    assert not cap.isOpened()
+
+
 def test_batch_progress_and_cached_paths(clip, tracked, monkeypatch):
     from blinkcounter.core.batch_analyzer import BatchAnalyzer
 
