@@ -72,6 +72,27 @@ def test_validation_uses_actual_fps_and_counts_missed_tracks(monkeypatch):
     assert (missed["tp"], missed["fp"], missed["fn"]) == (0, 0, 1)
 
 
+@pytest.mark.parametrize("start", [0, 166, 12748, 108000])
+def test_validation_includes_exact_six_frame_boundary_in_both_directions(start):
+    left, right = start / 30, (start + 6) / 30
+
+    early = match_blinks([left], [right], 0.2)
+    late = match_blinks([right], [left], 0.2)
+
+    assert early["tp"] == late["tp"] == 1
+
+
+def test_validation_only_allows_timestamp_roundoff():
+    reference = 172 / 30
+
+    outside = match_blinks([reference + 0.200000001], [reference], 0.2)
+    strict = match_blinks([reference + 1e-15], [reference], 0)
+    exact = match_blinks([reference], [reference], 0)
+
+    assert outside["tp"] == strict["tp"] == 0
+    assert exact["tp"] == 1
+
+
 def test_validation_does_not_reward_duplicate_detections():
     result = match_blinks([1.05, 1.1, 4.0], [1.0, 6.0], 0.2)
     assert (result["tp"], result["fp"], result["fn"]) == (1, 2, 1)

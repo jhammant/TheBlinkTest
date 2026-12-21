@@ -156,7 +156,16 @@ def match_blinks(
                 best_dist = dist
                 best_gt_idx = j
 
-        if best_gt_idx >= 0 and best_dist <= tolerance_seconds:
+        if best_gt_idx < 0:
+            continue
+
+        # Subtracting frame / fps timestamps can nudge an exact boundary
+        # just outside the window. Allow rounding in the two timestamps
+        # while preserving a zero-tolerance request for exact equality.
+        margin = 0.0
+        if tolerance_seconds:
+            margin = math.ulp(det_t) + math.ulp(ground_truth_timestamps[best_gt_idx])
+        if best_dist <= tolerance_seconds + margin:
             gt_matched.add(best_gt_idx)
             det_matched.add(i)
 
