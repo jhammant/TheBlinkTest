@@ -18,12 +18,72 @@ from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson,
 from blinkcounter.gui.comparison import Comparison, video_name
 from blinkcounter.gui.demo import demo_result
 from blinkcounter.gui.main_window import MainWindow
+from blinkcounter.gui.player import FrameReader
 from blinkcounter.gui.review_dialog import AdviceDialog, ReviewDialog
 from blinkcounter.gui.theme import install_theme
 from blinkcounter.sample_videos import SAMPLE_VIDEOS
 from blinkcounter.services import astra, landmarker
 
 CLICK = Qt.MouseButton.LeftButton
+
+
+def test_reader_decodes_initial_frames_in_order_after_jumping_back(monkeypatch, tmp_path):
+    """A seek can claim success and silently land on the next keyframe."""
+    video = tmp_path / "sample.avi"
+    video.touch()
+    seeks = []
+    closed = []
+
+    class Decoder:
+        def __init__(self, path):
+            self.next = 0
+
+        def set(self, prop, frame):
+            seeks.append(frame)
+            self.next = frame if frame >= 60 else 250
+            return True
+
+        def get(self, prop):
+            return self.next
+
+        def grab(self):
+            self.next += 1
+            return True
+
+        def read(self):
+            self.grab()
+            return True, np.full((2, 2, 3), self.next - 1, np.uint16)
+
+        def release(self):
+            closed.append(self)
+
+    monkeypatch.setattr(cv2, "VideoCapture", Decoder)
+    reader = FrameReader(AnalysisResult(str(video), 10, 30, 300))
+
+    frames = [int(reader.read(i)[0, 0, 0]) for i in (55, 230, 0, 2, 55)]
+    reader.close()
+
+    assert frames == [55, 230, 0, 2, 55]
+    assert seeks == [230]
+    assert len(closed) == 2
+
+
+def test_reader_fails_closed_on_inaccurate_seek(monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    video = tmp_path / "sample.avi"
+    video.touch()
+    capture = Mock()
+    capture.set.return_value = True
+    capture.get.return_value = 250.0
+    monkeypatch.setattr(cv2, "VideoCapture", lambda path: capture)
+    reader = FrameReader(AnalysisResult(str(video), 10, 30, 300))
+
+    with pytest.raises(ValueError, match="seek"):
+        reader.read(156)
+
+    capture.read.assert_not_called()
+    capture.release.assert_called_once()
 
 
 @pytest.fixture(scope="module")

@@ -20,6 +20,10 @@ from blinkcounter.gui.theme import Selector, bgr_image, button, clock_text, icon
 class FrameReader:
     """Seek in source-frame units, using sequential reads across short intervals."""
 
+    # Some H.264 AVI decoders report success seeking into the lead-in but
+    # return a *later* keyframe. Decode this short prefix from the start.
+    _LINEAR_PREFIX = 96
+
     def __init__(self, video: AnalysisResult, demo: bool = False) -> None:
         self.last = max(0, round(video.duration_seconds * video.fps) - 1)
         self.source = video.local_path or video.video_source
@@ -43,18 +47,25 @@ class FrameReader:
         if self.demo:
             frame = demo_frame(index)
         else:
+            if index < self._LINEAR_PREFIX and index < self._next:
+                self.close()
             if self._capture is None:
                 if not Path(self.source).is_file():
                     raise ValueError(
                         "The local video is no longer available. Reopen the file to review it."
                     )
                 self._capture = cv2.VideoCapture(self.source)
-            if index < self._next or index > self._next + 16:
-                if not self._capture.set(cv2.CAP_PROP_POS_FRAMES, index):
+            if index >= self._LINEAR_PREFIX and (index < self._next or index > self._next + 16):
+                if (
+                    not self._capture.set(cv2.CAP_PROP_POS_FRAMES, index)
+                    or self._capture.get(cv2.CAP_PROP_POS_FRAMES) != index
+                ):
+                    self.close()
                     raise ValueError("Could not seek to this frame.")
                 self._next = index
             while self._next < index:
                 if not self._capture.grab():
+                    self.close()
                     raise ValueError("Could not advance to this frame.")
                 self._next += 1
             ok, frame = self._capture.read()
