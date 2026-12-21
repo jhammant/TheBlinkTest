@@ -15,7 +15,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QFileDialog, QMessageBox
 
 from blinkcounter.core.models import AnalysisResult, BatchResult, MatchedPerson, VideoSource
-from blinkcounter.gui.comparison import Comparison, video_name
+from blinkcounter.gui.comparison import Comparison, MinuteDialog, video_name
 from blinkcounter.gui.demo import demo_result
 from blinkcounter.gui.main_window import MainWindow
 from blinkcounter.gui.player import FrameReader
@@ -25,6 +25,49 @@ from blinkcounter.sample_videos import SAMPLE_VIDEOS
 from blinkcounter.services import astra, landmarker
 
 CLICK = Qt.MouseButton.LeftButton
+
+
+def test_minute_dialog_jumps_and_exports_reviewed_counts(window, monkeypatch, tmp_path):
+    from dataclasses import replace
+
+    source = demo_result()
+    source.duration_seconds = 130
+    person = source.persons[0]
+    person.samples = [
+        replace(person.samples[i % 720], frame=i) for i in range(3900) if i < 1800 or i >= 3600
+    ]
+    person.analyzable_duration = 70
+    window.show_result(source, demo=True)
+    result = window.results
+    result.exclude.click()
+    observed = []
+
+    def choose():
+        dialog = QApplication.activeModalWidget()
+        if isinstance(dialog, MinuteDialog):
+            observed.append(dialog.table.item(0, 1).text())
+            observed.append(dialog.table.item(1, 4).text())
+            dialog.table.setCurrentCell(2, 0)
+            observed.append(dialog.note.text())
+            dialog.accept()
+        elif dialog:
+            dialog.reject()
+
+    QTimer.singleShot(60, choose)
+    QTest.keyClick(result, Qt.Key.Key_M)
+    output = tmp_path / "minutes.csv"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(output), "CSV"))
+    window.export_menu.actions()[2].trigger()
+
+    assert observed == ["5", "—", "One blink changes this rate by 6.0/min."]
+    assert result.player.frame == 3600
+    assert result.by_minute.isVisible()
+    assert result.dirty  # A minute summary cannot restore the edited event list.
+    with output.open() as file:
+        first, middle, final = csv.DictReader(file)
+    assert first["Total Blinks"] == "5"
+    assert middle["Blinks/Min"] == ""
+    assert final["Blinks/Min"] == "0.00"
 
 
 def test_reader_decodes_initial_frames_in_order_after_jumping_back(monkeypatch, tmp_path):

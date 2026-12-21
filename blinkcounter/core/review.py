@@ -7,9 +7,10 @@ from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from enum import Enum
 from functools import cached_property
+from math import ceil
 from pathlib import Path
 from statistics import median
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TextIO
 
 from blinkcounter.constants import CONSECUTIVE_FRAMES_FOR_BLINK, MAX_BLINK_DURATION_MS
 from blinkcounter.core.local_blinks import continuous_runs
@@ -46,6 +47,38 @@ class ReviewItem:
         if self.manual and self.counted:
             return "Added"
         return self.decision.value
+
+
+@dataclass(frozen=True)
+class MinuteRate:
+    """One source-time interval, including gaps and any short final interval."""
+
+    start: float
+    end: float
+    usable: float
+    detected: int
+    count: int
+    rate: float | None
+    notes: tuple[str, ...]
+
+    @property
+    def coverage(self) -> float:
+        return self.usable / (self.end - self.start)
+
+
+def _eye_notes(samples: list[EyeSample]) -> tuple[str, ...]:
+    small = bright = total = 0
+    for sample in samples:
+        if sample.usable:
+            total += 1
+            small += sample.box[2] - sample.box[0] < 64
+            bright += sample.bright_patches
+    notes = []
+    if 2 * small > total:
+        notes.append("Eye region usually under 64 px wide.")
+    if 2 * bright > total:
+        notes.append("Bright patches over both eyes. Check for glare.")
+    return tuple(notes)
 
 
 class ReviewTrack:
@@ -120,25 +153,19 @@ class ReviewTrack:
         return self.video.sample_fps * MAX_BLINK_DURATION_MS >= 1000 * CONSECUTIVE_FRAMES_FOR_BLINK
 
     @cached_property
-    def _eye_notes(self) -> tuple[str, ...]:
-        # The samples do not change when the reviewer edits the event list.
-        small = bright = total = 0
-        for sample in self.person.samples:
-            if sample.usable:
-                total += 1
-                small += sample.box[2] - sample.box[0] < 64
-                bright += sample.bright_patches
-        notes = []
-        if 2 * small > total:
-            notes.append("Eye region usually under 64 px wide.")
-        if 2 * bright > total:
-            notes.append("Bright patches over both eyes. Check for glare.")
-        return tuple(notes)
+    def _track_eye_notes(self) -> tuple[str, ...]:
+        return _eye_notes(self.person.samples)
 
     @property
     def rate_notes(self) -> tuple[str, ...]:
         """Describe observable limitations without presenting a confidence score."""
-        seconds = self.person.measured_seconds
+        return self._notes(
+            self.person.measured_seconds, self.coverage, self._track_eye_notes, "clip"
+        )
+
+    def _notes(
+        self, seconds: float, coverage: float, eye_notes: tuple[str, ...], span: str
+    ) -> tuple[str, ...]:
         if seconds <= 0:
             return ("No usable eye measurements.",)
         hz = self.video.sample_fps
@@ -149,19 +176,65 @@ class ReviewTrack:
             notes.append("Less than one second of usable video.")
         elif seconds < 30:
             notes.append(f"One blink changes this rate by {60 / seconds:.1f}/min.")
-        if self.coverage < 0.75:
-            notes.append(f"{self.coverage:.0%} of the clip measured.")
+        if coverage < 0.75:
+            notes.append(f"{coverage:.0%} of the {span} measured.")
         if hz < 15:
             notes.append(f"{hz:.1f} samples/s can miss brief blinks.")
         if self.video.irregular_timing:
             notes.append("Uneven frame timing. Times and rates are approximate.")
-        notes.extend(self._eye_notes)
+        notes.extend(eye_notes)
         return tuple(notes)
 
     @property
     def rate(self) -> float | None:
-        seconds = self.person.measured_seconds
-        return 60 * self.count / seconds if seconds >= 1 and self.can_sample_blink else None
+        return self._rate(self.count, self.person.measured_seconds)
+
+    def _rate(self, count: int, seconds: float) -> float | None:
+        return 60 * count / seconds if seconds >= 1 and self.can_sample_blink else None
+
+    def minutes(self) -> list[MinuteRate]:
+        """Split usable time at exact minute boundaries without restarting detection."""
+        video = self.video
+        samples = self.person.samples
+        size = ceil(video.duration_seconds / 60)
+        detected = [0] * size
+        counts = [0] * size
+        for item in self.items:
+            # Detector onsets and manually marked peaks each belong to one minute.
+            index = int(item.event.timestamp // 60)
+            if 0 <= index < size:
+                detected[index] += int(not item.manual)
+                counts[index] += int(item.counted)
+
+        rows = []
+        for index in range(size):
+            start = index * 60
+            end = min(start + 60, video.duration_seconds)
+            left, right = start * video.fps, end * video.fps
+            # A skipped-frame sample can straddle a boundary. Only attribute
+            # the part of its stride that actually falls inside this interval.
+            lo = bisect_right(samples, left - video.frame_step, key=lambda s: s.frame)
+            hi = bisect_left(samples, right, key=lambda s: s.frame)
+            span = samples[lo:hi]
+            frames = sum(
+                min(right, s.frame + video.frame_step) - max(left, s.frame)
+                for s in span
+                if s.usable
+            )
+            seconds = min(end - start, frames / video.fps)
+            notes = self._notes(seconds, seconds / (end - start), _eye_notes(span), "interval")
+            rows.append(
+                MinuteRate(
+                    start,
+                    end,
+                    seconds,
+                    detected[index],
+                    counts[index],
+                    self._rate(counts[index], seconds),
+                    notes,
+                )
+            )
+        return rows
 
     def sample_at(self, frame: int) -> EyeSample | None:
         samples = self.person.samples
@@ -223,8 +296,7 @@ class ReviewSession:
             if self.matches.get((other.video.video_source, other.person.id)) == group
         ]
 
-    def export(self, path: Path, *, events: bool) -> None:
-        """Write local CSV without face encodings, thumbnails, crops or model prompts."""
+    def _open_csv(self, path: Path) -> TextIO:
         if path.suffix.lower() != ".csv":
             raise ValueError("Choose a file with a .csv extension.")
         if path.exists() and any(
@@ -233,7 +305,53 @@ class ReviewSession:
             for source in (video.local_path, video.video_source)
         ):
             raise ValueError("Choose a CSV file separate from the source video.")
-        with path.open("w", newline="", encoding="utf-8") as handle:
+        return path.open("w", newline="", encoding="utf-8")
+
+    def export_minutes(self, path: Path) -> None:
+        """Write one row per track and source minute, with blank unavailable rates."""
+        with self._open_csv(path) as handle:
+            writer = csv.writer(handle)
+            writer.writerow(
+                [
+                    "Video Source",
+                    "Person",
+                    "Match",
+                    "Start (s)",
+                    "End (s)",
+                    "Detected",
+                    "Total Blinks",
+                    "Blinks/Min",
+                    "Analyzable (s)",
+                    "Coverage (%)",
+                    "Samples/s",
+                    "Rate notes",
+                    "Detector",
+                ]
+            )
+            for track in self.tracks:
+                video = track.video
+                for row in track.minutes():
+                    writer.writerow(
+                        [
+                            _safe_cell(video.video_source),
+                            _safe_cell(track.person.label),
+                            _safe_cell(self.match_label(track)),
+                            f"{row.start:.3f}",
+                            f"{row.end:.3f}",
+                            row.detected if row.usable else "",
+                            row.count if row.usable else "",
+                            "" if row.rate is None else f"{row.rate:.2f}",
+                            f"{row.usable:.3f}",
+                            f"{100 * row.coverage:.2f}",
+                            f"{video.sample_fps:.3f}",
+                            " ".join(row.notes),
+                            _safe_cell(video.detector),
+                        ]
+                    )
+
+    def export(self, path: Path, *, events: bool) -> None:
+        """Write local CSV without face encodings, thumbnails, crops or model prompts."""
+        with self._open_csv(path) as handle:
             writer = csv.writer(handle)
             if events:
                 writer.writerow(

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from math import ceil
 from pathlib import Path
 
 from PyQt6.QtCore import QRectF, QSize, Qt
@@ -20,8 +21,8 @@ from PyQt6.QtWidgets import (
 )
 
 from blinkcounter.core.models import AnalysisResult, VideoSource
-from blinkcounter.core.review import ReviewSession
-from blinkcounter.gui.theme import BLUE, INK, bgr_image, button, label
+from blinkcounter.core.review import ReviewSession, ReviewTrack
+from blinkcounter.gui.theme import BLUE, INK, bgr_image, button, clock_text, label
 from blinkcounter.sample_videos import youtube_label
 
 
@@ -49,7 +50,7 @@ class RateBar(QStyledItemDelegate):
         if isinstance(value, (int, float)):
             painter.setPen(Qt.PenStyle.NoPen)
             painter.setBrush(QColor(BLUE))
-            width = (rect.width() - 72) * value / self.maximum
+            width = max(0, rect.width() - 72) * value / self.maximum
             painter.drawRoundedRect(QRectF(rect.left() + 8, rect.center().y() - 4, width, 8), 4, 4)
         painter.setPen(QColor(INK))
         painter.drawText(
@@ -58,6 +59,110 @@ class RateBar(QStyledItemDelegate):
             str(value),
         )
         painter.restore()
+
+
+def _measurement_table(rows: int, headers: list[str]) -> QTableWidget:
+    table = QTableWidget(rows, len(headers))
+    table.setHorizontalHeaderLabels(headers)
+    table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+    table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+    table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+    table.verticalHeader().hide()
+    table.verticalHeader().setDefaultSectionSize(42)
+    table.setShowGrid(False)
+    table.setWordWrap(False)
+    table.setIconSize(QSize(30, 30))
+    table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
+    return table
+
+
+class MinuteDialog(QDialog):
+    """Navigate a single track by source minute without rerunning the detector."""
+
+    def __init__(self, track: ReviewTrack, frame: int, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setWindowTitle("Blink rate by minute")
+        self.setMinimumWidth(660)
+        self.resize(735, 460)
+        self.rows = track.minutes()
+        self.fps = track.video.fps
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(22, 22, 22, 22)
+        layout.setSpacing(12)
+        layout.addWidget(label("Blink rate by minute", "heading"))
+        layout.addWidget(
+            label(
+                f"{video_name(track.video)}   ·   {track.person.label}   ·   {track.video.detector}",
+                "caption",
+                wrap=True,
+            )
+        )
+        self.table = table = _measurement_table(
+            len(self.rows), ["In video", "Blinks", "Usable (s)", "Coverage", "Per minute", "Check"]
+        )
+        table.setAccessibleName("Blink rates by minute")
+        table.horizontalHeader().setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        maximum = max((row.rate or 0 for row in self.rows), default=1)
+        table.setItemDelegateForColumn(4, RateBar(maximum, table))
+        for i, row in enumerate(self.rows):
+            partial = row.end - row.start < 60
+            interval = f"{clock_text(row.start, False)} – {clock_text(row.end, partial)}"
+            check = "Review" if row.notes else ""
+            if not row.usable:
+                check = "No data"
+            elif partial:
+                check = "Partial"
+            values = [
+                interval,
+                row.count if row.usable else "—",
+                round(row.usable, 1),
+                f"{row.coverage:.0%}",
+                round(row.rate, 1) if row.rate is not None else "—",
+                check,
+            ]
+            for col, value in enumerate(values):
+                item = QTableWidgetItem()
+                item.setData(Qt.ItemDataRole.DisplayRole, value)
+                item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+                item.setToolTip(" ".join(row.notes))
+                table.setItem(i, col, item)
+        layout.addWidget(table, 1)
+        self.note = label("", "rateNote", wrap=True)
+        layout.addWidget(self.note)
+        layout.addWidget(
+            label(
+                "Rates use only the usable time in each interval. A dash means there was too little data.",
+                "caption",
+                wrap=True,
+            )
+        )
+        table.currentCellChanged.connect(self._selection_changed)
+        table.setCurrentCell(min(len(self.rows) - 1, int(frame / self.fps // 60)), 0)
+        table.cellDoubleClicked.connect(self.accept)
+
+        buttons = QHBoxLayout()
+        buttons.addStretch()
+        close = button("Close")
+        close.clicked.connect(self.reject)
+        buttons.addWidget(close)
+        jump = button("Jump to interval", "primary")
+        jump.setDefault(True)
+        jump.clicked.connect(self.accept)
+        buttons.addWidget(jump)
+        layout.addLayout(buttons)
+
+    def _selection_changed(self) -> None:
+        row = self.rows[self.table.currentRow()]
+        self.note.setText(" ".join(row.notes))
+        self.note.setVisible(bool(row.notes))
+
+    def resizeEvent(self, event) -> None:
+        super().resizeEvent(event)
+        if self.table.currentItem() is not None:
+            self.table.scrollToItem(self.table.currentItem())
+
+    def start_frame(self) -> int:
+        return ceil(self.rows[self.table.currentRow()].start * self.fps)
 
 
 class Comparison(QDialog):
@@ -77,28 +182,10 @@ class Comparison(QDialog):
                 wrap=True,
             )
         )
-        table = QTableWidget(len(session.tracks), 7)
-        self.table = table
-        table.setHorizontalHeaderLabels(
-            [
-                "Match",
-                "Video",
-                "Track",
-                "Blinks",
-                "Per minute",
-                "Usable (s)",
-                "Rate check",
-            ]
+        self.table = table = _measurement_table(
+            len(session.tracks),
+            ["Match", "Video", "Track", "Blinks", "Per minute", "Usable (s)", "Rate check"],
         )
-        table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
-        table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
-        table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
-        table.verticalHeader().hide()
-        table.verticalHeader().setDefaultSectionSize(42)
-        table.setShowGrid(False)
-        table.setWordWrap(False)
-        table.setIconSize(QSize(30, 30))
-        table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.ResizeToContents)
         table.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         table.horizontalHeader().setSectionResizeMode(0, QHeaderView.ResizeMode.Fixed)
         table.setColumnWidth(0, 128)

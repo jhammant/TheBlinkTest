@@ -40,6 +40,7 @@ def main() -> None:
     video.add_argument("path", help="Path to video file or YouTube URL")
     video.add_argument("--events-csv", type=Path, help="Write one row per detected blink")
     video.add_argument("--summary-csv", type=Path, help="Write one row per person")
+    video.add_argument("--minutes-csv", type=Path, help="Write rates by person and video minute")
 
     gui = commands.add_parser("gui", help="Launch the interactive blink reviewer")
     gui.add_argument("sources", nargs="*", help="Local videos or YouTube links to queue")
@@ -115,15 +116,15 @@ def main() -> None:
         except SetupError as exc:
             video.error(str(exc))
     path = args.path
-    for output in (args.events_csv, args.summary_csv):
-        if output and (output.suffix.lower() != ".csv" or output.resolve() == Path(path).resolve()):
+    outputs = [p for p in (args.events_csv, args.summary_csv, args.minutes_csv) if p]
+    for i, output in enumerate(outputs):
+        if output.suffix.lower() != ".csv" or output.resolve() == Path(path).resolve():
             video.error("Choose a separate .csv output file.")
-    if (
-        args.events_csv
-        and args.summary_csv
-        and args.events_csv.resolve() == args.summary_csv.resolve()
-    ):
-        video.error("Choose different files for events and summary.")
+        for previous in outputs[:i]:
+            if previous.resolve() == output.resolve() or (
+                previous.exists() and output.exists() and output.samefile(previous)
+            ):
+                video.error("Choose a different file for each CSV export.")
     if VideoSource(path).is_youtube:
         from yt_dlp.utils import DownloadError
 
@@ -166,6 +167,8 @@ def main() -> None:
             session.export(args.events_csv, events=True)
         if args.summary_csv:
             session.export(args.summary_csv, events=False)
+        if args.minutes_csv:
+            session.export_minutes(args.minutes_csv)
     except (ValueError, OSError) as exc:
         video.error(str(exc))
 

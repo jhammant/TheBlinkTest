@@ -26,6 +26,7 @@ from PyQt6.QtWidgets import (
 
 from blinkcounter.core.models import VideoSource
 from blinkcounter.gui.demo import DemoPanel, demo_result
+from blinkcounter.gui.results_widget import ResultsWidget
 from blinkcounter.gui.theme import BLUE, MUTED, Selector, button, icon, label, rule
 from blinkcounter.sample_videos import SAMPLE_VIDEOS, youtube_label
 from blinkcounter.services import landmarker
@@ -436,8 +437,9 @@ class MainWindow(QMainWindow):
         row.addWidget(self.back)
         self.export = button("Export CSV", "primary", "save")
         self.export_menu = QMenu(self.export)
-        self.export_menu.addAction("Events and decisions…", lambda: self.results.export(True))
-        self.export_menu.addAction("Per-person summary…", lambda: self.results.export(False))
+        self.export_menu.addAction("Events and decisions…", lambda: self.results.export("events"))
+        self.export_menu.addAction("Per-person summary…", lambda: self.results.export("summary"))
+        self.export_menu.addAction("Rates by minute…", lambda: self.results.export("minutes"))
         self.export.setMenu(self.export_menu)
         self.export.hide()
         row.addWidget(self.export)
@@ -489,8 +491,6 @@ class MainWindow(QMainWindow):
             self.show_result(worker.result)
 
     def show_result(self, result, demo: bool = False) -> None:
-        from blinkcounter.gui.results_widget import ResultsWidget
-
         self.results = ResultsWidget(result, demo=demo)
         self.pages.addWidget(self.results)
         self.pages.setCurrentWidget(self.results)
@@ -541,6 +541,7 @@ class MainWindow(QMainWindow):
             "that frame. Keep or exclude a detection, or add a missed blink. "
             "K keeps a detection and X excludes it, then jumps to the next unchecked blink. "
             "F jumps to an unchecked gap, shallow dip or unusual duration. "
+            "For clips over one minute, M shows rates by minute. "
             "Export events before leaving to save your edits.\n\n"
             "Astra is optional. You see the exact eye crops before sending them through Codex. "
             "View Astra review reopens those crops and their labels offline. "

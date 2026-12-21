@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 import cv2
 from PyQt6.QtCore import QRect, QSize, Qt, QTimer, pyqtSignal
@@ -29,7 +30,7 @@ from blinkcounter.core.evidence import EyeSequence, eye_sequence
 from blinkcounter.core.models import AnalysisResult, BatchResult
 from blinkcounter.core.review import Decision, ReviewItem, ReviewSession, ReviewTrack
 from blinkcounter.gui.charts import Timeline
-from blinkcounter.gui.comparison import Comparison, video_name
+from blinkcounter.gui.comparison import Comparison, MinuteDialog, video_name
 from blinkcounter.gui.player import Player
 from blinkcounter.gui.review_dialog import AdviceDialog, ReviewDialog
 from blinkcounter.gui.theme import (
@@ -168,6 +169,7 @@ class ResultsWidget(QWidget):
             ("K", lambda: self._decide_and_advance(Decision.KEEP)),
             ("X", lambda: self._decide_and_advance(Decision.EXCLUDE)),
             ("F", self._next_flag),
+            ("M", self._by_minute),
         ):
             shortcut = QShortcut(QKeySequence(key), self)
             # The toolbar can have focus when a review first opens.
@@ -266,6 +268,10 @@ class ResultsWidget(QWidget):
         header.addWidget(legend)
         header.addStretch()
         header.addWidget(label("Drag to seek", "small"))
+        self.by_minute = button("By minute", "ghost", "chart", BLUE)
+        self.by_minute.setToolTip("Compare rates across each minute of this track (M)")
+        self.by_minute.clicked.connect(self._by_minute)
+        header.addWidget(self.by_minute)
         self.zoom = button("Zoom to 6 s", "ghost", "zoom")
         self.zoom.setCheckable(True)
         self.zoom.toggled.connect(self._zoom)
@@ -369,6 +375,7 @@ class ResultsWidget(QWidget):
         self.people.blockSignals(False)
         self.people.setVisible(bool(self.video_tracks) and not self.demo)
         self.zoom.setEnabled(video.duration_seconds > 6 and bool(self.video_tracks))
+        self.by_minute.setVisible(video.duration_seconds > 60 and bool(self.video_tracks))
         self.zoom.setChecked(False)
         self._track_changed(0)
 
@@ -612,23 +619,35 @@ class ResultsWidget(QWidget):
             self.people.setCurrentIndex(self.video_tracks.index(track))
         dialog.deleteLater()
 
+    def _by_minute(self) -> None:
+        if not self.track or self.track.video.duration_seconds <= 60:
+            return
+        self.pause()
+        dialog = MinuteDialog(self.track, self.player.frame, self)
+        if dialog.exec() == QDialog.DialogCode.Accepted:
+            self._scrub(dialog.start_frame())
+        dialog.deleteLater()
+
     def _message(self, text: str) -> None:
         self.notice.setText(text)
         self.notice.show()
         self._notice_timer.start(5000)
 
-    def export(self, events: bool) -> bool:
+    def export(self, report: Literal["events", "summary", "minutes"]) -> bool:
         self.pause()
-        name = "blink_events.csv" if events else "blink_summary.csv"
+        name = f"blink_{report}.csv"
         path, _ = QFileDialog.getSaveFileName(self, "Export CSV", name, "CSV files (*.csv)")
         if not path:
             return False
         try:
-            self.session.export(Path(path), events=events)
+            if report == "minutes":
+                self.session.export_minutes(Path(path))
+            else:
+                self.session.export(Path(path), events=report == "events")
         except (OSError, ValueError) as exc:
             self._message(f"Could not save the CSV. {exc}")
             return False
-        if events:
+        if report == "events":
             self.dirty = False
         return True
 
@@ -644,7 +663,7 @@ class ResultsWidget(QWidget):
             choices.Save | choices.Discard | choices.Cancel,
             choices.Save,
         )
-        return answer == choices.Discard or (answer == choices.Save and self.export(True))
+        return answer == choices.Discard or (answer == choices.Save and self.export("events"))
 
     def pause(self) -> None:
         self.player.pause()

@@ -73,11 +73,16 @@ platform, use the default install with `.[gui]`.
 4. Use **Next flag** to inspect a shallow dip, a brief closure, a slow return
    or a tracking gap. Flags are review hints. **Keep** confirms a detection,
    **Exclude** removes it from the count, and undo restores the original entry.
-5. For batches, **Compare** shows per-clip rates and the combined count divided
+5. On clips longer than 60 seconds, choose **By minute** or press **M**.
+   Select an interval and choose **Jump to interval** to check the footage.
+   The table includes gaps and the short final interval. Each blink goes in
+   the minute when it started. For a manual addition the marked frame counts.
+   Revising a blink also updates that minute.
+6. For batches, **Compare** shows per-clip rates and the combined count divided
    by total usable time. Verify face matches in the video. A recurring face
    may be a different person from the one you intended to measure.
-6. **Export CSV** saves either individual events and decisions or per-person
-   totals. Excluded events stay in the event file. Manual entries have no
+7. **Export CSV** saves individual events and decisions, per-person totals
+   or rates by minute. Excluded events stay in the event file. Manual entries have no
    invented onset or duration. Edits live in memory until you leave the review.
 
 For a long clip, **K** keeps a detection and **X** excludes it. Both keys
@@ -85,6 +90,9 @@ advance to the next unchecked blink. **F** jumps to the next flagged event.
 The on-screen Keep and Exclude buttons leave the current event selected.
 
 Playback is silent. Times use source frame numbers and the encoded frame rate.
+The app keeps a four-byte checksum for each decoded frame in memory. When
+a seek lands on the wrong image it tries to recover the original frame.
+If that fails, playback and review show a message for the missing frame.
 For precise work, use constant-frame-rate clips. Events need at least two
 low samples, so low frame rates and frame skipping can miss fast closures.
 
@@ -123,6 +131,7 @@ during automatic detection, playback or CSV export.
 ```bash
 theblinktest gui interview.mp4 second-take.mov
 theblinktest video interview.mp4 --events-csv events.csv --summary-csv summary.csv
+theblinktest video interview.mp4 --detailed --minutes-csv minutes.csv
 theblinktest video interview.mp4 --high-confidence
 theblinktest video interview.mp4 --frame-skip 2
 theblinktest analyze "David Attenborough" --videos 3 --max-duration 180
