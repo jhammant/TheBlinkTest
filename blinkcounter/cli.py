@@ -66,7 +66,7 @@ def main() -> None:
             setup.error(str(exc))
         print(f"Verified face model at {model}")
         if not has_mediapipe():
-            print("Install the detector with python -m pip install -e '.[detailed]'.")
+            print("Install the detector with python -m pip install 'theblinktest[detailed]'.")
         return
 
     if args.command == "gui":
@@ -86,7 +86,7 @@ def main() -> None:
         except ModuleNotFoundError as exc:
             if exc.name != "PyQt6":
                 raise
-            gui.error("Install GUI support from this checkout with pip install -e '.[gui]'")
+            gui.error("Install the desktop app with python -m pip install 'theblinktest[gui]'")
 
     if args.command == "analyze":
         from blinkcounter.tools.analyze_by_name import main as analyze_main

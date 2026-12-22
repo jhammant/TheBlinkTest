@@ -110,6 +110,32 @@ def test_gui_demo_never_downloads_a_model(monkeypatch):
     assert invoked == [([], {"demo": True, "strict": False, "detailed": False})]
 
 
+def test_gui_without_the_extra_names_the_published_package(monkeypatch, capsys):
+    from blinkcounter import main
+
+    def missing(paths, **kwargs):
+        raise ModuleNotFoundError("No module named 'PyQt6'", name="PyQt6")
+
+    monkeypatch.setattr(main, "main", missing)
+    monkeypatch.setattr(sys, "argv", ["theblinktest", "gui", "--demo"])
+
+    with pytest.raises(SystemExit) as exit:
+        cli.main()
+
+    assert exit.value.code == 2
+    assert "python -m pip install 'theblinktest[gui]'" in capsys.readouterr().err
+
+
+def test_detailed_setup_without_the_extra_names_the_published_package(monkeypatch, capsys):
+    monkeypatch.setattr(cli, "setup_model", lambda: Path("face.task"))
+    monkeypatch.setattr(cli, "has_mediapipe", lambda: False)
+    monkeypatch.setattr(sys, "argv", ["theblinktest", "setup-detailed"])
+
+    cli.main()
+
+    assert "python -m pip install 'theblinktest[detailed]'" in capsys.readouterr().out
+
+
 @pytest.mark.parametrize(
     "url",
     [

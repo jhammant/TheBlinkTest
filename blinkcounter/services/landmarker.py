@@ -51,7 +51,9 @@ def _installed() -> tuple[Path, bytes] | None:
 def load_model() -> bytes:
     """Return the same bytes we verified. Never download while opening a clip."""
     if not has_mediapipe():
-        raise SetupError("Install detailed mode with python -m pip install -e '.[detailed]'.")
+        raise SetupError(
+            "Install detailed mode with python -m pip install 'theblinktest[detailed]'."
+        )
     installed = _installed()
     if not installed:
         raise SetupError(

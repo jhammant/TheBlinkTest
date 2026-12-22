@@ -90,7 +90,7 @@ def test_network_failure_is_actionable_and_sanitized(cache, monkeypatch):
 def test_missing_python_package_has_separate_guidance(cache, monkeypatch):
     monkeypatch.setattr(landmarker, "has_mediapipe", lambda: False)
 
-    with pytest.raises(landmarker.SetupError, match="pip install"):
+    with pytest.raises(landmarker.SetupError, match=r"pip install 'theblinktest\[detailed\]'"):
         landmarker.load_model()
 
 
