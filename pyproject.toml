@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "theblinktest"
-version = "0.3.0.dev0"
+version = "0.3.0"
 description = "Measure and review blink events in local videos and YouTube clips."
 readme = "README.md"
 license = {text = "MIT"}
@@ -65,6 +65,7 @@ blink-analyze = "blinkcounter.tools.analyze_by_name:main"
 [project.urls]
 Homepage = "https://github.com/jhammant/TheBlinkTest"
 Repository = "https://github.com/jhammant/TheBlinkTest"
+Changelog = "https://github.com/jhammant/TheBlinkTest/blob/main/CHANGELOG.md"
 
 [tool.setuptools.packages.find]
 include = ["blinkcounter*"]
