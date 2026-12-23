@@ -860,7 +860,7 @@ def test_optional_detector_setup_does_not_start_a_job(window, monkeypatch):
 
     assert window.worker is None
     assert len(instructions) == 1
-    assert "gui,detailed" in instructions[0] and "setup-detailed" in instructions[0]
+    assert "'theblinktest[gui,detailed]'" in instructions[0] and "setup-detailed" in instructions[0]
     sources.detector.setCurrentIndex(sources.detector.findData("standard"))
     assert not sources.start.isEnabled()
 

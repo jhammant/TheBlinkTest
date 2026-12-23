@@ -1,46 +1,88 @@
 # TheBlinkTest
 
-Measure blinks in video, replay each detection and correct the results. The
-desktop app runs on your machine. Optional Astra review gives a second opinion
-on one short sequence of eye crops at a time.
+TheBlinkTest finds the blinks in a video, works out how many there are per
+minute and lets you check each one frame by frame. It runs on your own
+computer. You can replay a detection, remove a wrong one, add a missed one
+and export the results as CSV. If you ask for a second opinion, optional Astra
+review sends one short sequence of eye crops at a time.
 
-![TheBlinkTest desktop reviewer with the synthetic demo, eye-openness chart, time-stamped events and frame preview](docs/review.webp)
+![TheBlinkTest desktop reviewer with the synthetic demo, eye-openness chart, time-stamped events and frame preview](https://raw.githubusercontent.com/jhammant/TheBlinkTest/main/docs/review.webp)
 
-## Try the desktop app
+It measures blinks and nothing else. A blink rate says nothing reliable about
+someone's personality, honesty or health, so please don't use it to judge people.
 
-These instructions are for the development checkout. The published 0.2.x
-package predates this reviewer. Use Python 3.10 or later. If pip needs to
-compile dlib, install CMake and a C++ compiler first.
+## Install
+
+You need Python 3.10 or later. pip builds dlib from source, which takes a few
+minutes and needs CMake and a C++ compiler. Install those first.
+
+- macOS: `xcode-select --install` and `brew install cmake`
+- Debian or Ubuntu: `sudo apt install build-essential cmake`
+- Windows: CMake and the Visual Studio C++ build tools
 
 ```bash
-git clone https://github.com/jhammant/TheBlinkTest.git
-cd TheBlinkTest
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install -e '.[gui]'
+python -m pip install 'theblinktest[gui]'
 theblinktest gui --demo
 ```
 
 On Windows, activate the environment with `.venv\Scripts\Activate.ps1` in
-PowerShell. For the CLI alone use `python -m pip install -e .`.
-To match the tested desktop dependencies on macOS with Python 3.14,
-use `python -m pip install -c requirements-macos-py314.lock -e '.[gui]'`.
+PowerShell. For the command line alone use `python -m pip install theblinktest`.
+You need version 0.3.0 or later. The 0.2.x releases have a different app and an
+older detector. Use a fresh virtual environment when upgrading from them.
 
 The 24-second demo has six synthetic closures. Press **D** to inspect the
 single-frame partial movement at 3 seconds. It stays out of the count.
 The demo runs the blink state machine on simulated eye opening. It needs no
-video, account or network connection. The real detector uses the dlib
-landmarks already supplied by `face-recognition-models`.
+video, account or network connection. The real Standard detector uses the dlib
+landmarks supplied by `face-recognition-models`, so it needs no extra download.
 
-### Optional Detailed mode
+## How accurate is it?
+
+It works best on one clear, continuous view of a face. It is unreliable on
+edited footage with cuts, several people or small faces.
+
+| Check | 0.2.2 | Standard | Detailed |
+|---|---:|---:|---:|
+| **One face, continuous video** (9 videos, 469 blinks) | | | |
+| Blinks matched within half a second | 331 | 434 | 453 |
+| Extra detections | 210 | 30 | 8 |
+| F1 score | 0.655 | 0.930 | 0.974 |
+| Average error in blinks per minute | 3.71 | 0.53 | 0.47 |
+| **Edited clips with several people** (115 clips, 232 face tracks) | | | |
+| F1 score | 0.162 | 0.220 | 0.434 |
+| Tracks where a rate could be given | 124 | 142 | 145 |
+| Average error on the 112 tracks every version could measure | 15.00 | 12.71 | 8.33 |
+
+What these figures do not tell you:
+
+- The nine continuous videos show five people and were used while developing
+  the new detector, so your own results may be worse.
+- The 115 edited clips were kept out of development. Even with Detailed, only
+  33 of the 145 rates were within 2 blinks/min of the reference. Do not rely
+  on an automatic rate for footage like this.
+- Skipping frames costs accuracy. On the continuous videos, using every second
+  frame raised Detailed's average error from 0.47 to 1.33 blinks/min, and every
+  third frame raised it to 5.13.
+- The figures leave out manual corrections and Astra advice. The 0.2.2 column
+  is the "original checkout" in the benchmarks, which has the same code.
+
+For your own videos, try **Detailed** on every frame, check that it follows the
+right face and aim for at least a minute of usable video. Decide whether to
+count partial closures before you compare videos. The
+[benchmarks](https://github.com/jhammant/TheBlinkTest/blob/main/docs/benchmarks.md)
+have the method, the other tests and the failure cases.
+
+## Optional Detailed mode
 
 For a closer check of each eyelid, choose **Detailed · MediaPipe** in the
 detector menu. It does more work on each frame. Install the extra and
 download Google's [Face Landmarker model](https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task)
-once from the project directory.
+once.
 
 ```bash
-python -m pip install -e '.[gui,detailed]'
+python -m pip install 'theblinktest[gui,detailed]'
 theblinktest setup-detailed
 theblinktest gui --detailed
 theblinktest video interview.mp4 --detailed --summary-csv results.csv
@@ -53,11 +95,10 @@ verifies the 3.8 MB file against a pinned SHA-256 digest and keeps it in
 happens during analysis. Both Standard and Detailed run on the computer.
 Astra review is a separate, optional step.
 
-Use a fresh virtual environment when upgrading from `opencv-python`. This
-version uses [`opencv-contrib-python`](https://pypi.org/project/opencv-contrib-python/4.13.0.92/)
+TheBlinkTest uses [`opencv-contrib-python`](https://pypi.org/project/opencv-contrib-python/4.13.0.92/)
 for both detectors. The OpenCV packages share the same `cv2` module and
 installing both can break imports. If MediaPipe is unavailable on your
-platform, use the default install with `.[gui]`.
+platform, use the default install with `theblinktest[gui]`.
 
 ## Review a video
 
@@ -152,16 +193,15 @@ theblinktest video interview.mp4 --events-csv events.csv --summary-csv summary.c
 theblinktest video interview.mp4 --detailed --minutes-csv minutes.csv
 theblinktest video interview.mp4 --high-confidence
 theblinktest video interview.mp4 --frame-skip 2
-theblinktest analyze "David Attenborough" --videos 3 --max-duration 180
-blink-analyze "David Attenborough"
+theblinktest analyze "Alex Example" --videos 3 --max-duration 180
+blink-analyze "Alex Example"
 ```
 
 `analyze` searches YouTube. `video` accepts a file or a direct video URL.
 For YouTube, use Python 3.11 or newer, [Deno](https://deno.com/) and
 [FFmpeg](https://ffmpeg.org/). The install pins matching versions of
 [yt-dlp and its JavaScript support](https://github.com/yt-dlp/yt-dlp/wiki/EJS).
-Python 3.10 uses an older compatible pair. Run `python -m pip install -e '.[gui]'`
-again after updating an existing checkout.
+Python 3.10 uses an older compatible pair.
 
 Time links, Shorts and sharing links with the same video ID reuse the full
 download under `~/.cache/blinkcounter/videos/`. The cache keeps one file
@@ -219,55 +259,27 @@ These checks cannot establish that every blink was found. A blank rate means
 there was less than one usable second or sampling was too slow for the timing
 rules. A measured zero means no blinks were counted in the usable time.
 
-## How accurate is the rate?
-
-For a clear, continuous recording, try **Detailed** at the original frame
-rate. Check the face track and aim for at least a minute of usable video.
-Decide whether to count partial closures before comparing videos.
-
-| Check | Previous version | Standard | Detailed |
-|---|---:|---:|---:|
-| Mean absolute error on 9 development videos, blinks/min | 1.29 | 0.53 | 0.47 |
-| Complete minutes within 2 blinks/min on those videos | 31/38 | 35/38 | 36/38 |
-| Matched events out of 469, within half a second | 394 | 434 | 453 |
-| Extra detections on those videos | 42 | 30 | 8 |
-| Mean absolute error on 139 matched tracks in previously unseen edits, blinks/min | 13.98 | 13.29 | 9.05 |
-
-All modes saw the same files. The previous version is `d823f51`. The first
-four rows use videos seen during development. On 115 new edited clips,
-Detailed gave a rate for only 145 of 232 annotated tracks. All three versions
-could measure 139 of them. A cut, head turn or small face can hide most of
-a blink. Avoid relying on an automatic rate for these clips.
-
-On the nine 30 fps videos, processing every other frame raised Detailed's
-mean error from 0.47 to 1.33 blinks/min. Every third frame raised it to
-5.13. Use every frame for the final count. All figures exclude manual
-edits and Astra advice. See the [benchmarks and reproduction steps](docs/benchmarks.md)
-for the sampling tests, YouTube checks, source timing and failure cases.
-
 ## Changes from 0.2.x
 
-- The GUI and CLI report measurements. The legacy personality and deception
-  scores are no longer part of those outputs. Blink detection benchmarks do
-  not validate behavioral or clinical inferences.
-- The CSV layout has changed. Summary rows distinguish raw and reviewed
-  counts. Event rows include frame numbers, decisions and model suggestions.
-- All three CSVs use `Suggested match` in place of `Match`. Only automatic
-  cross-video suggestions appear there. The summary's `Selected for comparison`
-  column records the checked rows (1 or 0), or stays blank if nothing was
-  checked. A checked row still needs a rate to contribute. In Python,
-  `MatchedPerson.per_video_rates` omits clips with unavailable rates. Use
-  `per_video_ids` for the complete set of candidates.
-- The desktop extra uses PyQt6, with native plotting. Local analysis needs no
-  first-launch model download. YouTube cookie access is now explicit.
+Version 0.3.0 withdrew the personality and deception scores and replaced the
+detector. The CSV layout has changed too. See the
+[changelog](https://github.com/jhammant/TheBlinkTest/blob/main/CHANGELOG.md).
 
 ## Development
 
 ```bash
+git clone https://github.com/jhammant/TheBlinkTest.git
+cd TheBlinkTest
+python3 -m venv .venv
+source .venv/bin/activate
 python -m pip install -e '.[gui,dev]'
 python -m pytest -q
 ruff check .
 ```
+
+Run the install line again after updating an existing checkout. To match the
+tested desktop dependencies on macOS with Python 3.14, use
+`python -m pip install -c requirements-macos-py314.lock -e '.[gui,dev]'`.
 
 The Qt tests run offscreen. Model tests use controlled responses. Historical
 video fixtures in `/tmp/blinkcounter_test` are optional and skipped when

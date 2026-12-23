@@ -339,7 +339,7 @@ class Sources(QWidget):
                 self,
                 "Set up detailed detection",
                 "Close the app and run these commands in the project environment.\n\n"
-                "python -m pip install -e '.[gui,detailed]'\n"
+                "python -m pip install 'theblinktest[gui,detailed]'\n"
                 "theblinktest setup-detailed\n\n"
                 "This installs MediaPipe and verifies a local face model from Google. "
                 "You can always use Standard without installing this extra.",

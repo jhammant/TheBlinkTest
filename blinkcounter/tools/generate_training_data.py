@@ -41,8 +41,8 @@ RIGHT_EYE_INDICES = list(range(42, 48))
 
 VIDEOS = [
     ("/tmp/blinkcounter_test/Eye Blink Rate Counter.mp4", "gt"),
-    ("/tmp/blinkcounter_test/1 Minute NO BLINKING Challenge with Wednesday Addams!.mp4", "wed"),
-    ("/tmp/blinkcounter_test/Jon Hammant @ AWS - DevOps and Transformation at Amazon.mp4", "jon"),
+    ("/tmp/blinkcounter_test/zero_blinks_challenge.mp4", "zero"),
+    ("/tmp/blinkcounter_test/single_person_presentation.mp4", "single"),
 ]
 
 # ---------------------------------------------------------------------------
