@@ -34,18 +34,10 @@ gh release create v0.3.0 --title "TheBlinkTest 0.3.0" --notes-file notes.md
 
 Put the release text below in `notes.md` first.
 
-## 3. Yank the 0.2.x releases
+## 3. The 0.2.x releases stay
 
-On PyPI, open **Manage project → Releases** and yank 0.2.2. Versions 0.2.0 and
-0.2.1 make the same claims, so yank those too. Otherwise a request for an
-older version falls back to one of them. Yanking hides a version from new
-installs. Anyone who has pinned it can still install it.
-
-Reason to give for each:
-
-> Withdrawn. This version prints a psychopathy risk assessment and a deception
-> signal that our measurements do not support, and overstates its accuracy.
-> Use 0.3.0 or later.
+They stay on PyPI for anyone who has pinned one. A plain `pip install` takes
+0.3.0. The release text below says what was wrong with them.
 
 ## 4. Update the GitHub page
 

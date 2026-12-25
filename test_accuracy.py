@@ -3,6 +3,9 @@
 
 Tests the VideoAnalyzer against multiple videos with known characteristics,
 ground truth comparison, cross-video consistency checks, and edge cases.
+
+Put your own clips in TEST_DIR under the names below. A clip that isn't there
+is skipped.
 """
 
 import os
@@ -21,29 +24,29 @@ from blinkcounter.core.video_analyzer import VideoAnalyzer
 TEST_DIR = "/tmp/blinkcounter_test"
 MAX_DURATION_SECONDS = 180  # trim videos longer than 3 minutes
 
-GROUND_TRUTH_VIDEO = os.path.join(TEST_DIR, "Eye Blink Rate Counter.mp4")
+GROUND_TRUTH_VIDEO = os.path.join(TEST_DIR, "counted_by_hand.mp4")
 GROUND_TRUTH_BLINKS = 27
 
-TANUJA_VIDEOS = [
-    os.path.join(TEST_DIR, "trimmed_Tanuja_-_AWS_AI_Mindset.mp4"),
-    os.path.join(TEST_DIR, "trimmed_Tanuja_-_Business_AI.mp4"),
-    os.path.join(TEST_DIR, "trimmed_Tanuja_-_Rejection_to_Power.mp4"),
+SAME_SPEAKER_VIDEOS = [
+    os.path.join(TEST_DIR, "same_speaker_1.mp4"),
+    os.path.join(TEST_DIR, "same_speaker_2.mp4"),
+    os.path.join(TEST_DIR, "same_speaker_3.mp4"),
 ]
-TANUJA_LABELS = [
-    "Tanuja - AI Mindset (trimmed 2m)",
-    "Tanuja - Business AI (trimmed 2m)",
-    "Tanuja - Rejection to Power (trimmed 2m)",
+SAME_SPEAKER_LABELS = [
+    "Same speaker, clip 1",
+    "Same speaker, clip 2",
+    "Same speaker, clip 3",
 ]
 
 EDGE_CASES = {
-    "Wednesday Addams (expect ~0 blinks)": os.path.join(
-        TEST_DIR, "1 Minute NO BLINKING Challenge with Wednesday Addams!.mp4"
+    "No blinking for a minute (expect ~0 blinks)": os.path.join(
+        TEST_DIR, "no_blinking.mp4"
     ),
-    "Trump 120s (false-positive-prone)": os.path.join(
-        TEST_DIR, "trump_120s.mp4"
+    "Squinting speaker (false positives likely)": os.path.join(
+        TEST_DIR, "squinting_speaker.mp4"
     ),
-    "Jon Hammant (trimmed 3m)": os.path.join(
-        TEST_DIR, "Jon Hammant @ AWS - DevOps and Transformation at Amazon.mp4"
+    "Talk on a stage (reference)": os.path.join(
+        TEST_DIR, "stage_talk.mp4"
     ),
 }
 
@@ -203,14 +206,14 @@ def main():
         })
 
     # ------------------------------------------------------------------
-    # 2. Cross-video consistency (Tanuja)
+    # 2. Cross-video consistency (same speaker)
     # ------------------------------------------------------------------
-    print("\n\n### SECTION 2: Cross-Video Consistency (Tanuja) ###")
+    print("\n\n### SECTION 2: Cross-Video Consistency (same speaker) ###")
 
-    tanuja_rates = []
-    tanuja_counts = []
+    speaker_rates = []
+    speaker_counts = []
 
-    for label, vpath in zip(TANUJA_LABELS, TANUJA_VIDEOS):
+    for label, vpath in zip(SAME_SPEAKER_LABELS, SAME_SPEAKER_VIDEOS):
         if not os.path.exists(vpath):
             print(f"\n  SKIP (not found): {vpath}")
             continue
@@ -218,8 +221,8 @@ def main():
         t_result, t_elapsed, t_persons = analyze_video(analyzer, vpath, label)
         primary = get_primary_person(t_result)
         if primary and primary.total_visible_duration >= 5.0:
-            tanuja_rates.append(primary.blinks_per_minute)
-            tanuja_counts.append(primary.blink_count)
+            speaker_rates.append(primary.blinks_per_minute)
+            speaker_counts.append(primary.blink_count)
             summary_rows.append({
                 "video": label,
                 "person": primary.label,
@@ -242,17 +245,17 @@ def main():
                 "note": "NO PERSON",
             })
 
-    if len(tanuja_rates) >= 2:
+    if len(speaker_rates) >= 2:
         import statistics
-        mean_rate = statistics.mean(tanuja_rates)
-        stdev_rate = statistics.stdev(tanuja_rates) if len(tanuja_rates) > 1 else 0
+        mean_rate = statistics.mean(speaker_rates)
+        stdev_rate = statistics.stdev(speaker_rates) if len(speaker_rates) > 1 else 0
         cv = (stdev_rate / mean_rate * 100) if mean_rate > 0 else 0
-        print("\n  ** Tanuja Cross-Video Consistency **")
-        print(f"  Blink rates (bpm): {[f'{r:.1f}' for r in tanuja_rates]}")
+        print("\n  ** Same speaker, across videos **")
+        print(f"  Blink rates (bpm): {[f'{r:.1f}' for r in speaker_rates]}")
         print(f"  Mean: {mean_rate:.1f} bpm | StdDev: {stdev_rate:.1f} | CV: {cv:.1f}%")
-        print(f"  Blink counts: {tanuja_counts}")
+        print(f"  Blink counts: {speaker_counts}")
     else:
-        print("\n  Not enough Tanuja videos analyzed for consistency check.")
+        print("\n  Not enough clips of one speaker analyzed for consistency check.")
 
     # ------------------------------------------------------------------
     # 3. Edge cases
@@ -267,15 +270,15 @@ def main():
         e_result, e_elapsed, e_persons = analyze_video(analyzer, vpath, edge_label)
         primary = get_primary_person(e_result)
         note = ""
-        if "Wednesday" in edge_label:
+        if "No blinking" in edge_label:
             if primary:
                 note = f"expect ~0, got {primary.blink_count}"
             else:
                 note = "no person detected"
-        elif "Trump" in edge_label:
-            note = "FP-prone subject"
-        elif "Jon" in edge_label:
-            note = "reference subject"
+        elif "Squinting" in edge_label:
+            note = "false positives likely"
+        elif "reference" in edge_label:
+            note = "reference clip"
 
         if primary and primary.total_visible_duration >= 5.0:
             summary_rows.append({
